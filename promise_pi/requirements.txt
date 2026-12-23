@@ -1,0 +1,6 @@
+# 每行写一个依赖名和版本条件。逗号表示同时满足，例如 >=1.6.5,<2 表示至少为 1.6.5 且小于 2。
+langchain-core>=1.6.5,<2
+# 名称中的连字符是发行包名称的一部分。Python 里对应的导入名是 langchain_openai。
+langchain-openai>=1.6.6,<2
+# python-dotenv 是 pip 安装时使用的名称，代码中通过 import dotenv 或 from dotenv import ... 导入。
+python-dotenv>=1.2.3,<2
