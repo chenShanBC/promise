@@ -6,3 +6,7 @@
 __pycache__/
 # 同样匹配目录名。这里覆盖常用的 Python 虚拟环境目录。
 .venv/
+# 本地测试缓存及后续 Runtime 生成的数据与日志。
+.pytest_cache/
+/data/
+/logs/

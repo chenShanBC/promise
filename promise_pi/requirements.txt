@@ -4,3 +4,5 @@ langchain-core>=1.6.5,<2
 langchain-openai>=1.6.6,<2
 # python-dotenv 是 pip 安装时使用的名称，代码中通过 import dotenv 或 from dotenv import ... 导入。
 python-dotenv>=1.2.3,<2
+# 会话执行期间显式关闭 LangSmith 跟踪。
+langsmith>=0.14.1,<1
