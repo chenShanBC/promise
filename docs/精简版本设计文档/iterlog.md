@@ -91,3 +91,75 @@
 - `SessionStatus` 尚无迁移表，事件目前只有 `session_created`；若后续需要暂停/关闭事件，按“只新增事件名”规则补充。
 - `goal_cancelled` 事件对应 `GoalStatus.abandoned`，命名不对称，后续沿用该映射。
 - `str(TaskStatus.running)` 得到 `TaskStatus.running`；落库、日志和事件构造请统一使用 `.value`。
+
+## 2026-12-24 · 迭代 3 完成（SQLite 持久化与执行权基础）
+
+新增 `promise_pi/store/`（`__init__.py`、`db.py`、`repo.py`）与 `tests/test_store.py`，把迭代 2 的状态与事件语义落到 SQLite；包含 5 张数据表 + `schema_version`、显式事务、租约认领与执行权栅栏。本代不改 `agent.py` / `cli.py` / `tools.py`，不写 engine/lease/lock，不引入环境变量；数据库路径由调用方传入。
+
+### 文件
+
+- `promise_pi/store/db.py`：`connect`、`init_db`、`transaction`、`SCHEMA_VERSION = 1`；WAL / synchronous=NORMAL / foreign_keys=ON / busy_timeout=5000 / row_factory=Row / isolation_level=None；`transaction` 使用 `BEGIN IMMEDIATE`。
+- `promise_pi/store/repo.py`：repo 接口与 `LeaseLost`。
+- `promise_pi/store/__init__.py`：轻量导出。
+- `tests/test_store.py`：25 项测试。
+
+### 表
+
+`schema_version`、`sessions`、`tasks`、`events`、`task_snapshots`、`tool_calls`；字段按 `iter03.md` 的 DDL。`events` 为通用事件表（`session_id` / `task_id` / `goal_id` 可空，`data_json` 保留 `make_event` 的 `data`；有 `task_id` 时 `seq = MAX(seq)+1`）。`schema_version` 初值 1。
+
+### 冻结接口（后续迭代只依赖这里）
+
+```text
+connect(path) -> sqlite3.Connection
+init_db(path) -> None
+transaction(conn)  # 上下文管理器，BEGIN IMMEDIATE
+
+create_session(conn, session_id, title=None) -> dict
+get_session(conn, session_id) -> dict | None
+create_turn(conn, task_id, session_id, prompt, workspace, turn_index=0) -> dict
+get_task(conn, task_id) -> dict | None
+list_tasks(conn, session_id=None, status=None) -> list[dict]
+list_events(conn, *, task_id=None, session_id=None, goal_id=None) -> list[dict]
+append_event(conn, event, *, task_id=None, session_id=None, goal_id=None,
+             summary=None, duration_ms=None, tokens=None) -> dict
+get_snapshot(conn, task_id, version=None) -> dict | None
+get_latest_snapshot(conn, task_id) -> dict | None
+get_tool_call(conn, task_id, batch, call_id) -> dict | None
+list_tool_calls(conn, task_id, *, batch=None, status=None) -> list[dict]
+
+claim_task(conn, task_id, worker_id, lease_seconds) -> int | None
+heartbeat(conn, task_id, worker_id, lease_epoch, lease_seconds) -> bool
+list_expired_leases(conn, now=None) -> list[dict]
+reserve_model_call(conn, task_id, worker_id, lease_epoch) -> int
+commit_model_reply(conn, task_id, worker_id, lease_epoch, *, phase, history, messages,
+                   pending_calls=None, candidate_answer=None, summary_json=None,
+                   event=None, tokens_in=None, tokens_out=None, cost_cents=None) -> dict
+mark_tool_started(conn, task_id, batch, call_id, exec_pid, worker_id, lease_epoch, *,
+                  tool_name, args, pre_state=None) -> dict
+commit_tool_result(conn, task_id, batch, call_id, worker_id, lease_epoch, *,
+                   status, receipt, cursor=None, duration_ms=None, event=None) -> dict
+commit_verification(conn, task_id, worker_id, lease_epoch, *, passed, output=None,
+                    event=None) -> dict
+pause_task(conn, task_id, worker_id, lease_epoch, reason, *, event=None) -> dict
+resume_task(conn, task_id, worker_id, lease_epoch, *, event=None) -> dict
+request_cancel(conn, task_id) -> bool
+resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict
+```
+
+- 所有 repo 函数第一个参数都是 `conn`，不自行提交；写事务由调用方用 `with transaction(conn):` 控制。
+- 租约：`claim_task` 认领 pending / 可自动恢复的 paused / 过期 running，成功返回新 epoch（每次 +1），不可认领返回 None；`heartbeat` 仅当前 worker+epoch 且 running 返回 True；其余写接口带 `worker_id + lease_epoch` 栅栏，0 行抛 `LeaseLost`；`request_cancel` 与 `resolve_unknown` 不带租约。
+- `resolve_unknown`：仅 `paused(unknown_effect)` 且目标 call 无回执时允许；`success/error` 写人工回执，`retry` 置 pending；任务保持 paused，`pause_reason` 置 interrupted。
+- `commit_verification` 未传 event 时按 `passed` 写 `verify_passed` / `verify_failed`。
+- 本代无环境变量、无主循环改动。
+
+### 验收
+
+- `.venv\Scripts\python.exe -m pytest -q tests/test_store.py`：25 passed。
+- `.venv\Scripts\python.exe -m pytest -q`：77 passed（52 基线 + 25 新增）。
+- 覆盖：5 张数据表与 schema_version、外键、事务回滚、事件 seq/data、重复认领、过期接管、旧 epoch 写入 LeaseLost、heartbeat、commit_model_reply / commit_tool_result 原子性、pause/resume、resolve_unknown、验证事件。
+
+### 遗留问题
+
+- `schema_version` 只写入 1，迁移框架尚未实现；后续加表/字段时再补。
+- `commit_verification` 目前只写 result（可选）和 verify_* 事件，证据表留给迭代 7。
+- 本代未实现 engine/tick/心跳线程/文件锁/CLI；迭代 4 再用这些接口。
