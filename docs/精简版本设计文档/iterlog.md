@@ -126,6 +126,7 @@ get_snapshot(conn, task_id, version=None) -> dict | None
 get_latest_snapshot(conn, task_id) -> dict | None
 get_tool_call(conn, task_id, batch, call_id) -> dict | None
 list_tool_calls(conn, task_id, *, batch=None, status=None) -> list[dict]
+get_snapshot_messages(conn, task_id, version=None, *, history=False) -> list[BaseMessage]
 
 claim_task(conn, task_id, worker_id, lease_seconds) -> int | None
 heartbeat(conn, task_id, worker_id, lease_epoch, lease_seconds) -> bool
@@ -147,7 +148,7 @@ resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict
 ```
 
 - 所有 repo 函数第一个参数都是 `conn`，不自行提交；写事务由调用方用 `with transaction(conn):` 控制。
-- 租约：`claim_task` 认领 pending / 可自动恢复的 paused / 过期 running，成功返回新 epoch（每次 +1），不可认领返回 None；`heartbeat` 仅当前 worker+epoch 且 running 返回 True；其余写接口带 `worker_id + lease_epoch` 栅栏，0 行抛 `LeaseLost`；`request_cancel` 与 `resolve_unknown` 不带租约。
+- 租约：`claim_task` 认领 pending / 可自动恢复的 paused / 过期 running，成功返回新 epoch（每次 +1），不可认领返回 None；`heartbeat` 仅当前 worker+epoch 且 running 返回 True；其余写接口带 `worker_id + lease_epoch` 栅栏并要求状态匹配（除 `resume_task` 要求 paused 外，其余要求 running），条件不满足抛 `LeaseLost`；`request_cancel` 与 `resolve_unknown` 不带租约。
 - `resolve_unknown`：仅 `paused(unknown_effect)` 且目标 call 无回执时允许；`success/error` 写人工回执，`retry` 置 pending；任务保持 paused，`pause_reason` 置 interrupted。
 - `commit_verification` 未传 event 时按 `passed` 写 `verify_passed` / `verify_failed`。
 - 本代无环境变量、无主循环改动。
@@ -163,3 +164,10 @@ resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict
 - `schema_version` 只写入 1，迁移框架尚未实现；后续加表/字段时再补。
 - `commit_verification` 目前只写 result（可选）和 verify_* 事件，证据表留给迭代 7。
 - 本代未实现 engine/tick/心跳线程/文件锁/CLI；迭代 4 再用这些接口。
+
+## 2026-12-24 · 迭代 3 加固（进入迭代 4 前）
+
+- 带栅栏写接口补状态校验：`reserve_model_call`、`commit_model_reply`、`mark_tool_started`、`commit_tool_result`、`commit_verification`、`pause_task` 要求任务 `status=running`；`resume_task` 要求 `status=paused`；仍校验 `worker_id + lease_epoch`，条件不满足抛 `LeaseLost`。
+- 新增 `get_snapshot_messages(conn, task_id, version=None, *, history=False) -> list[BaseMessage]`；repo 内使用 `message_to_dict` 序列化、`messages_from_dict` 反序列化。
+- `tests/test_store.py` 增加：暂停后写接口被拒、`resume_task` 仅允许 paused、两个独立连接并发认领同一任务 10 轮每轮仅一个成功。
+- 验收：`tests/test_store.py` 28 passed；全量 80 passed。

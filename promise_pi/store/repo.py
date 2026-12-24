@@ -8,7 +8,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 
-from langchain_core.messages import BaseMessage, message_to_dict
+from langchain_core.messages import BaseMessage, message_to_dict, messages_from_dict
 
 from ..runtime.events import EventType, make_event
 from ..runtime.state import (
@@ -78,14 +78,18 @@ def _task_refs(conn, task_id):
     return row["session_id"], row["goal_id"]
 
 
-def _require_lease(conn, task_id, worker_id, lease_epoch) -> None:
-    cursor = conn.execute(
+def _require_lease(conn, task_id, worker_id, lease_epoch, *, status=None) -> None:
+    sql = (
         "UPDATE tasks SET updated_at = ? "
-        "WHERE task_id = ? AND worker_id = ? AND lease_epoch = ?",
-        (_now(), task_id, worker_id, lease_epoch),
+        "WHERE task_id = ? AND worker_id = ? AND lease_epoch = ?"
     )
+    params = [_now(), task_id, worker_id, lease_epoch]
+    if status is not None:
+        sql += " AND status = ?"
+        params.append(_value(status))
+    cursor = conn.execute(sql, params)
     if cursor.rowcount != 1:
-        raise LeaseLost(f"任务 {task_id} 的执行权已失效")
+        raise LeaseLost(f"任务 {task_id} 的执行权已失效或当前状态不允许该写入")
 
 
 def create_session(conn, session_id, title=None) -> dict:
@@ -274,7 +278,7 @@ def list_expired_leases(conn, now=None) -> list[dict]:
 
 
 def reserve_model_call(conn, task_id, worker_id, lease_epoch) -> int:
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
     conn.execute(
         "UPDATE tasks SET model_calls = model_calls + 1, updated_at = ? WHERE task_id = ?",
         (_now(), task_id),
@@ -292,7 +296,7 @@ def commit_model_reply(
     candidate_answer=None, summary_json=None, event=None,
     tokens_in=None, tokens_out=None, cost_cents=None,
 ) -> dict:
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
     phase_value = None if phase is None else TaskPhase(phase).value
     version = int(
         conn.execute(
@@ -351,11 +355,21 @@ def get_latest_snapshot(conn, task_id) -> dict | None:
     return get_snapshot(conn, task_id)
 
 
+def get_snapshot_messages(conn, task_id, version=None, *, history=False) -> list[BaseMessage]:
+    snapshot = get_snapshot(conn, task_id, version)
+    if snapshot is None:
+        return []
+    raw = snapshot["history_json" if history else "messages_json"]
+    if not raw:
+        return []
+    return messages_from_dict(json.loads(raw))
+
+
 def mark_tool_started(
     conn, task_id, batch, call_id, exec_pid, worker_id, lease_epoch, *,
     tool_name, args, pre_state=None,
 ) -> dict:
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
     existing = get_tool_call(conn, task_id, batch, call_id)
     if existing is not None and existing["status"] in {"success", "error"}:
         raise ValueError("该工具调用已有结果，不能重新开始")
@@ -411,7 +425,7 @@ def commit_tool_result(
 ) -> dict:
     if status not in _TOOL_RESULT_STATUSES:
         raise ValueError("status 必须是 success、error 或 unknown")
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
     cursor_row = conn.execute(
         "UPDATE tool_calls SET status = ?, receipt_json = ?, duration_ms = ? "
         "WHERE task_id = ? AND batch = ? AND call_id = ?",
@@ -442,7 +456,7 @@ def commit_tool_result(
 def commit_verification(
     conn, task_id, worker_id, lease_epoch, *, passed, output=None, event=None,
 ) -> dict:
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
     if output is not None:
         conn.execute(
             "UPDATE tasks SET result = ?, updated_at = ? WHERE task_id = ?",
@@ -460,7 +474,7 @@ def commit_verification(
 
 def pause_task(conn, task_id, worker_id, lease_epoch, reason, *, event=None) -> dict:
     pause_reason = PauseReason(reason).value
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
     cursor = conn.execute(
         "UPDATE tasks SET status = ?, pause_reason = ?, updated_at = ? "
         "WHERE task_id = ? AND status = ?",
@@ -480,7 +494,7 @@ def pause_task(conn, task_id, worker_id, lease_epoch, reason, *, event=None) -> 
 
 
 def resume_task(conn, task_id, worker_id, lease_epoch, *, event=None) -> dict:
-    _require_lease(conn, task_id, worker_id, lease_epoch)
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.paused)
     cursor = conn.execute(
         "UPDATE tasks SET status = ?, pause_reason = NULL, updated_at = ? "
         "WHERE task_id = ? AND status = ?",

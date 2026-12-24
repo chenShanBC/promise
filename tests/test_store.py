@@ -2,10 +2,11 @@
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, messages_from_dict
+from langchain_core.messages import AIMessage, HumanMessage
 
 from promise_pi.runtime import EventType, PauseReason, TaskPhase, TaskStatus, make_event
 from promise_pi.store import (
@@ -20,6 +21,7 @@ from promise_pi.store import (
     create_turn,
     get_latest_snapshot,
     get_session,
+    get_snapshot_messages,
     get_task,
     get_tool_call,
     heartbeat,
@@ -246,8 +248,10 @@ def test_commit_model_reply_writes_snapshot_event_and_task(conn):
     assert snapshot["phase"] == "await_tools"
     assert json.loads(snapshot["pending_calls_json"])[0]["call_id"] == "c1"
 
-    decoded = messages_from_dict(json.loads(snapshot["messages_json"]))
+    decoded = get_snapshot_messages(conn, "t1")
     assert [message.content for message in decoded] == ["hi", "hello"]
+    history = get_snapshot_messages(conn, "t1", history=True)
+    assert [message.content for message in history] == ["hi"]
 
     task = get_task(conn, "t1")
     assert task["phase"] == "await_tools"
@@ -345,7 +349,7 @@ def test_pause_and_resume_task(conn):
     assert task["status"] == "paused"
     assert task["pause_reason"] == "budget"
 
-    with pytest.raises(ValueError):
+    with pytest.raises(LeaseLost):
         with transaction(conn):
             pause_task(conn, "t1", "w1", epoch, PauseReason.budget)
 
@@ -422,3 +426,76 @@ def test_commit_verification_records_event(conn, passed, event_type):
         if event["event_type"] == event_type
     ]
     assert len(events) == 1
+
+
+def test_fenced_writes_reject_paused_task(conn):
+    epoch = _pause_with_unknown_effect(conn)
+    with pytest.raises(LeaseLost):
+        with transaction(conn):
+            reserve_model_call(conn, "t1", "w1", epoch)
+    with pytest.raises(LeaseLost):
+        with transaction(conn):
+            commit_model_reply(
+                conn, "t1", "w1", epoch,
+                phase=TaskPhase.await_model, history=[], messages=[],
+            )
+    with pytest.raises(LeaseLost):
+        with transaction(conn):
+            commit_tool_result(
+                conn, "t1", 0, "c1", "w1", epoch,
+                status="success", receipt={"ok": True},
+            )
+    assert get_task(conn, "t1")["status"] == "paused"
+    assert get_tool_call(conn, "t1", 0, "c1")["status"] == "running"
+
+
+def test_resume_task_requires_paused_status(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    with pytest.raises(LeaseLost):
+        with transaction(conn):
+            resume_task(conn, "t1", "w1", epoch)
+    assert get_task(conn, "t1")["status"] == "running"
+
+
+def test_claim_task_is_atomic_across_connections(tmp_path):
+    path = tmp_path / "concurrent.db"
+    init_db(path)
+    setup = connect(path)
+    try:
+        with transaction(setup):
+            create_session(setup, "s1")
+            for index in range(10):
+                create_turn(setup, f"t{index}", "s1", "p", "/workspace")
+    finally:
+        setup.close()
+
+    for index in range(10):
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def worker(name, round_index, barrier, results, errors):
+            connection = connect(path)
+            try:
+                barrier.wait()
+                with transaction(connection):
+                    results.append(claim_task(connection, f"t{round_index}", name, 30))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                connection.close()
+
+        threads = [
+            threading.Thread(
+                target=worker, args=(f"w{number}", index, barrier, results, errors)
+            )
+            for number in (1, 2)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        assert not errors
+        assert all(not thread.is_alive() for thread in threads)
+        assert [value for value in results if value is not None] == [1]
