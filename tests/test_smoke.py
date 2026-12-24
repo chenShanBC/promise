@@ -1,9 +1,12 @@
 """Lock the file-tool and Agent Loop contracts without a live model."""
 
+import sys
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import ToolException
 
+from promise_pi import cli
 from promise_pi.agent import run_task
 from promise_pi.tools import MAX_OUTPUT, create_tools
 
@@ -79,3 +82,29 @@ def test_run_task_returns_failure_on_model_error():
 
     assert run_task(OfflineFailure(), {}, history, "Summarize the fixture", 1) == 1
     assert history == [system]
+
+
+def test_cli_ignores_utf8_bom_before_exit(monkeypatch, tmp_path):
+    delivered = []
+
+    class FakeModel:
+        def __init__(self, **kwargs):
+            pass
+
+        def bind_tools(self, tools):
+            return self
+
+        def invoke(self, messages):
+            delivered.append(messages)
+            return AIMessage(content="unexpected model call")
+
+    answers = iter(["\ufeff/exit", "/exit"])
+    monkeypatch.setattr(cli, "ChatOpenAI", FakeModel)
+    monkeypatch.setattr(cli, "load_dotenv", lambda *_: None)
+    monkeypatch.setenv("LLM_API_KEY", "offline-test")
+    monkeypatch.setenv("LLM_MODEL", "offline-test")
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+
+    assert cli.main() == 0
+    assert delivered == []

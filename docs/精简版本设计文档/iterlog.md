@@ -52,3 +52,9 @@
 - 会话历史无上限、无 `/clear`；上下文超限后只能重启（迭代 6 处理）。
 - 已知值脱敏按子串匹配，短密钥值（如 `1`、`cat`）会误伤正常内容；需增加最小长度或边界匹配。
 - `workspace` 模式只约束文件工具，`shell` 不受工作区或受保护路径限制（已在 README/系统提示中说明，不属于隔离边界）。
+
+## 2026-12-24 · 迭代 1 后 · 真实模型冒烟与输入修补
+
+- 使用 `.env` 中的 DeepSeek 配置（`deepseek-flash`，`api.deepseek.com`）在临时工作区做真实模型冒烟：`write → list_dir → read → shell` 均成功，创建的 `hello.txt` 为 18 字节、内容正确。真实模型调用不进入自动测试；仍用假模型做离线回归。
+- CLI 交互读取任务时去除 UTF-8 BOM，避免脚本管道的 `\ufeff/exit` 被误当成任务发送给模型；`tests/test_smoke.py` 增加回归用例。
+- 验收：`.venv\Scripts\python.exe -m pytest -q` 通过 30 项。

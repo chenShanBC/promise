@@ -92,7 +92,7 @@ def main() -> int:
             exit_code = run_task(model, tools_map, history, args.task, args.max_model_calls, redactor=redactor)
         while True:
             try:
-                task = input("promise> ").strip()
+                task = input("promise> ").replace("\ufeff", "").strip()
             except EOFError:
                 return exit_code
             if task == "/exit":
