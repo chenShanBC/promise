@@ -10,3 +10,5 @@ __pycache__/
 .pytest_cache/
 /data/
 /logs/
+# 早期设计手册归档，仅本地保留。
+docs/初次尝试设计文档（冗余版）——已废弃/
