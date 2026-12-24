@@ -58,3 +58,36 @@
 - 使用 `.env` 中的 DeepSeek 配置（`deepseek-flash`，`api.deepseek.com`）在临时工作区做真实模型冒烟：`write → list_dir → read → shell` 均成功，创建的 `hello.txt` 为 18 字节、内容正确。真实模型调用不进入自动测试；仍用假模型做离线回归。
 - CLI 交互读取任务时去除 UTF-8 BOM，避免脚本管道的 `\ufeff/exit` 被误当成任务发送给模型；`tests/test_smoke.py` 增加回归用例。
 - 验收：`.venv\Scripts\python.exe -m pytest -q` 通过 30 项。
+
+## 2026-12-24 · 迭代 2 完成（状态与事件语义）
+
+新增 `promise_pi/runtime/` 与 `tests/test_state.py`，只定义状态、迁移规则、事件名与纯函数；不接持久化、不改 `agent.py` / `cli.py` / `tools.py`。本代无数据库、无环境变量。
+
+### 文件
+
+- `promise_pi/runtime/__init__.py`：轻量导出 state 与 events 的公开名称。
+- `promise_pi/runtime/state.py`：5 个枚举、Task/Goal 迁移表、终态集合与 4 个纯函数。
+- `promise_pi/runtime/events.py`：`EventType`（28 个事件名）与 `make_event`。
+- `tests/test_state.py`：覆盖迁移、终态、暂停原因判定与事件构造。
+
+### 冻结接口（后续迭代只依赖这里）
+
+- 枚举：`TaskStatus`、`TaskPhase`、`PauseReason`、`SessionStatus`、`GoalStatus`。
+- 集合：`TASK_TERMINAL`、`GOAL_TERMINAL`、`TERMINAL`、`TASK_TRANSITIONS`、`GOAL_TRANSITIONS`。
+- 函数：`assert_transition(old, new) -> None`、`assert_goal_transition(old, new) -> None`、`is_terminal(status) -> bool`、`can_auto_resume(reason) -> bool`、`make_event(type, **data) -> dict`。
+- 输入兼容枚举与字符串值；非法 Task/Goal 迁移抛 `ValueError`；`can_auto_resume` 仅对 `unknown_effect`、`approval_required`、`sandbox_unavailable` 返回 `False`。
+- `make_event` 返回 `{"type": <事件名值>, "ts": <UTC ISO8601>, "data": {<传入 kwargs>}}`。
+- 事件名（28 个，只增不改）：`goal_created`、`goal_evaluated`、`goal_achieved`、`goal_blocked`、`goal_paused`、`goal_resumed`、`goal_cancelled`、`session_created`、`turn_created`、`turn_started`、`turn_paused`、`turn_resumed`、`turn_completed`、`turn_failed`、`turn_cancelled`、`model_requested`、`model_replied`、`tool_started`、`tool_finished`、`tool_blocked`、`verify_passed`、`verify_failed`、`context_summarized`、`plan_updated`、`stagnation_detected`、`lease_taken_over`、`worker_heartbeat`、`budget_exceeded`。
+
+### 验收
+
+- `.venv\Scripts\python.exe -m pytest -q tests/test_state.py`：22 passed。
+- `.venv\Scripts\python.exe -m pytest -q`：52 passed（30 基线 + 22 新增）。
+- 抽查：`assert_transition("completed", "running")` 抛 `ValueError`；`can_auto_resume("unknown_effect") is False`；`make_event(EventType.turn_started, task_id="t1")` 含 `type/ts/data` 且 `ts` 为 UTC。
+
+### 遗留问题
+
+- `is_terminal(status)` 同时服务 Task 与 Goal，传裸字符串时按终态值集合判断；调用方应优先传枚举实例，避免 Goal 语境传 `cancelled` 这类歧义。
+- `SessionStatus` 尚无迁移表，事件目前只有 `session_created`；若后续需要暂停/关闭事件，按“只新增事件名”规则补充。
+- `goal_cancelled` 事件对应 `GoalStatus.abandoned`，命名不对称，后续沿用该映射。
+- `str(TaskStatus.running)` 得到 `TaskStatus.running`；落库、日志和事件构造请统一使用 `.value`。
