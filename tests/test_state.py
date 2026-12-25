@@ -34,8 +34,9 @@ REQUIRED_EVENTS = {
     "goal_resumed", "goal_cancelled", "session_created", "turn_created", "turn_started",
     "turn_paused", "turn_resumed", "turn_completed", "turn_failed", "turn_cancelled",
     "model_requested", "model_replied", "tool_started", "tool_finished", "tool_blocked",
-    "verify_passed", "verify_failed", "context_summarized", "plan_updated",
-    "stagnation_detected", "lease_taken_over", "worker_heartbeat", "budget_exceeded",
+    "verify_passed", "verify_failed", "verify_pending", "context_summarized", "plan_updated",
+    "stagnation_detected", "lease_taken_over", "takeover_skipped", "worker_heartbeat",
+    "budget_exceeded",
 }
 
 

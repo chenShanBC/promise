@@ -181,3 +181,61 @@ resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict
 - 新增 `get_snapshot_messages(conn, task_id, version=None, *, history=False) -> list[BaseMessage]`；repo 内使用 `message_to_dict` 序列化、`messages_from_dict` 反序列化。
 - `tests/test_store.py` 增加：暂停后写接口被拒、`resume_task` 仅允许 paused、两个独立连接并发认领同一任务 10 轮每轮仅一个成功。
 - 验收：`tests/test_store.py` 28 passed；全量 80 passed。
+
+## 2026-12-25 · 迭代 4 完成（Tick 状态机、接管与断点续跑）
+
+新增 `promise_pi/runtime/engine.py`、`lease.py`、`lock.py`；补齐 `store/repo.py` 的 `create_initial_snapshot`、`finish_step`、`fail_task` 与 `runtime/events.py` 的 `verify_pending`、`takeover_skipped`；`agent.run_task` 改为 Engine 兼容包装；`cli.py` 增加 `--resume`、`--resolve`、`--list`。数据库仍是 5 张数据表 + `schema_version`，`SCHEMA_VERSION` 保持 1，本代不改列、不做迁移；不改 `tools.py`、`runtime/state.py`。
+
+### 文件
+
+- `promise_pi/runtime/engine.py`：Engine、RunResult、Tick 状态机、消息重建、恢复与结果映射。
+- `promise_pi/runtime/lease.py`：LeaseKeeper 独立心跳线程。
+- `promise_pi/runtime/lock.py`：TaskLock、TaskLockHeld。
+- `promise_pi/store/repo.py`、`store/__init__.py`、`runtime/events.py`：三个新接口与两个新事件。
+- `promise_pi/agent.py`：保留旧 `run_task` 签名，内部改由 Engine 执行。
+- `promise_pi/cli.py`：`--resume`、`--resolve`、`--list` 与显式权限模式要求。
+- `tests/conftest.py` 与 `tests/test_engine_model.py`、`test_engine_tools.py`、`test_recovery.py`、`test_lock.py`、`test_lease.py`、`test_run_task_compat.py`、`test_cli.py`：迭代 4 测试。
+
+### 主要变动
+
+- **事务语义修正**：迭代 3 的“一次 Tick 一事务”在接入 Engine 后改为“每次状态提交原子，模型调用与工具执行不占数据库事务”。claim + turn 事件 + 初始快照、reserve + model_requested、commit_model_reply、mark_tool_started + tool_started、commit_tool_result + tool_finished、finish_step、pause_task、fail_task 各自使用短事务。
+- **初始快照与消息模型**：claim 成功后创建 version=1 快照；`history_json` 存初始历史，`messages_json` 存本任务消息，`pending_calls_json` 存原始参数，`tool_calls` 存回执。`get_messages` 在 `await_tools` 时按 `pending_calls_json` 顺序用 success/error 回执补 `ToolMessage`，`finish_step` 保存完整消息并清空 pending/cursor。
+- **执行权**：`LeaseKeeper` 使用独立 SQLite 连接、`threading.Event.wait` 和失败闭合；`TaskLock` 用 sha256 派生锁文件、操作系统级独占锁，进程退出自动释放。接管以“租约过期 + 拿到 TaskLock”为前提，租约未过期不强行接管。
+- **恢复**：运行中工具无回执时，`list_dir` / `read` 且 `exec_pid` 已退出才重试；`exec_pid` 存活或其它工具一律置 `unknown` 并 `paused(unknown_effect)`，不重试、不补回执。`resolve_unknown` 之后任务可续跑。
+- **CLI**：`--list` / `--resolve` 不要求 LLM；`--resume` 强制显式 `--permission-mode`，使用 `task.workspace` 和快照历史；锁空闲但租约未过期时打印等待并在到期后重试一次；Ctrl+C 返回 130。
+- **兼容包装**：`run_task` 保持 `0/1` 返回码与历史追加规则；无工具回答仍是 `paused(approval_required)` 且返回 0；`[tool]` 输出仍由工具事件打印。
+- **脱敏与事件**：事件在事务提交后发布，不写 prompt 正文、原始工具参数或完整回执；`event_sink` 的普通异常被忽略，`KeyboardInterrupt` 不吞。
+
+### 冻结接口（后续迭代只依赖这里）
+
+- **repo**：`create_initial_snapshot(conn, task_id, worker_id, lease_epoch, *, history, messages, event=None) -> dict`、`finish_step(conn, task_id, worker_id, lease_epoch, *, messages=None, event=None) -> dict`、`fail_task(conn, task_id, worker_id, lease_epoch, *, error=None, event=None) -> dict`。
+- **事件**：新增 `verify_pending`、`takeover_skipped`；事件名只增不改。
+- **Engine**：`Engine(conn, model, tools_map, *, db_path=None, worker_id, redactor=None, lease_seconds=None, lock_dir=None, max_model_calls=8, event_sink=None)`；`tick(task_id, lease_epoch)`、`run_to_completion(task_id, *, initial_history=None) -> RunResult`、`recover_on_startup() -> list[str]`、`get_messages(task_id)`、`get_model_messages(task_id)`；`default_db_path()` / `default_lock_dir()` / `default_lease_seconds()` 同时作为模块函数和 `Engine` 静态方法提供。
+- **RunResult**：`kind`（`completed` / `paused` / `failed` / `lease_lost` / `lock_busy` / `not_claimable` / `not_found`）、`task_id`、`task`、`reason`、`answer`、`error`、`interrupted`。
+- **锁与租约**：`TaskLock(lock_dir, task_id)` 的 `acquire(blocking=False)`、`release()`、上下文管理器；`TaskLockHeld`；`LeaseKeeper(task_id, worker_id, lease_epoch, lease_seconds, db_path, *, interval=None)` 的 `start()`、`stop()`、`lost`、`last_error`。
+- **环境变量**：`PROMISE_HOME`（默认 `~/.promise`，DB 为 `{PROMISE_HOME}/promise.db`，锁目录为 `{PROMISE_HOME}/locks`）、`PROMISE_LEASE_SECONDS`（默认 30）。`permission_mode` 不入库。
+- **CLI**：`--resume TASK_ID`（必须显式 `--permission-mode`）、`--resolve TASK_ID CALL_ID DECISION`（可选 `--batch N`）、`--list`；`--permission-mode` 普通模式缺省仍为 `workspace`。
+- **兼容函数**：`run_task(model, tools_map, history, task, max_model_calls, *, redactor=None, workspace=None) -> int`。
+- **测试基线**：迭代 1–3 的 80 项 + 迭代 4 新增 64 项，共 144 项；新增 `tests/conftest.py` 用 autouse fixture 把 `PROMISE_HOME` 指向 `tmp_path`。
+
+### 验收
+
+- `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`：144 passed。
+- 跨进程锁用真实子进程验证：持有、进程终止后释放、两个进程竞争只有一个成功。
+- 租约测试覆盖续租、慢工具期间持续续租、旧 epoch 失效和心跳数据库异常闭合；恢复测试覆盖模型回复已落盘、回执已落盘、写入无回执、只读重试、写工具 unknown、`resolve_unknown` 和写工具执行中 Ctrl+C。
+- 真实模型 CLI 冒烟：在临时工作区执行“只回复 OK”的任务成功，`--list` 显示任务为 `paused(await_verify, approval_required)`，CLI 返回 0；使用临时 `PROMISE_HOME`，未污染用户目录。
+- 自动测试不访问真实网络、不执行破坏性命令。
+
+### 遗留问题
+
+- 启动恢复是手动的：CLI 不自动调用 `recover_on_startup`；它只返回候选，不 claim。
+- 崩溃接管有延迟：必须以租约过期为前提（默认最长 30 秒）；`--resume` 会等待并自动重试一次，不在租约有效期内强行接管。
+- `permission_mode` 不入库：`--resume` 必须显式传入；系统提示仍来自创建时快照，传与创建时不一致的模式由用户保证。
+- 心跳失败闭合：心跳线程遇到数据库异常立即停止续租，不做瞬时重试；任务保持 `running`，由租约到期后的新进程接管。
+- 写工具执行中 Ctrl+C：任务先 `paused(interrupted)`、工具保留 running；下一次 `--resume` 才落 `paused(unknown_effect)` 并等待 `--resolve`。
+- `exec_pid` 是 Engine 进程 PID；真实 `shell` 子进程树存活判断与回收留到迭代 10。
+- 工具参数明文落盘：`pending_calls_json` / `tool_calls.args_json` 保存执行所需原始参数，`PROMISE_HOME` 应按敏感目录保护。
+- 仅支持文件型 SQLite（心跳线程使用独立连接）；`:memory:` 不适用。
+- `approval_required` 仍是占位：无工具回答在迭代 4 先暂停，真实证据验收与 `completed` 在迭代 7。
+- `max_model_calls` 仍是默认 8 的每轮上限；最后一轮返回工具调用时不执行该批工具，迭代 5 再改为默认无限。
+- 无流式输出、无自动进程树回收、无 schema 迁移框架；`--cwd` 在 `--resume` 下被忽略；`--resolve` 的 `call_id` 不唯一时必须用 `--batch`。

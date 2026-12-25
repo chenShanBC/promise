@@ -567,3 +567,76 @@ def resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict:
         (PauseReason.interrupted.value, _now(), task_id),
     )
     return get_task(conn, task_id)
+
+
+def create_initial_snapshot(
+    conn, task_id, worker_id, lease_epoch, *, history, messages, event=None
+) -> dict:
+    """创建任务的第一份快照；已有快照时原样返回，不重复初始化。"""
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
+    latest = get_snapshot(conn, task_id)
+    if latest is not None:
+        return latest
+    conn.execute(
+        "INSERT INTO task_snapshots(task_id, version, phase, history_json, messages_json, "
+        "pending_calls_json, cursor, candidate_answer, summary_json, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
+        (
+            task_id,
+            1,
+            TaskPhase.await_model.value,
+            _serialize_messages(history),
+            _serialize_messages(messages),
+            "[]",
+            _now(),
+        ),
+    )
+    if event is not None:
+        append_event(conn, event, task_id=task_id)
+    return get_snapshot(conn, task_id, 1)
+
+
+def finish_step(
+    conn, task_id, worker_id, lease_epoch, *, messages=None, event=None
+) -> dict:
+    """结束一个工具批次：step_count + 1、回到 await_model、保存完整消息。"""
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
+    now = _now()
+    conn.execute(
+        "UPDATE tasks SET step_count = step_count + 1, phase = ?, updated_at = ? "
+        "WHERE task_id = ?",
+        (TaskPhase.await_model.value, now, task_id),
+    )
+    snapshot = get_snapshot(conn, task_id)
+    if snapshot is not None:
+        sets = ["phase = ?", "pending_calls_json = ?", "cursor = NULL"]
+        params = [TaskPhase.await_model.value, "[]"]
+        if messages is not None:
+            sets.append("messages_json = ?")
+            params.append(_serialize_messages(messages))
+        params.extend([task_id, snapshot["version"]])
+        conn.execute(
+            f"UPDATE task_snapshots SET {', '.join(sets)} "
+            "WHERE task_id = ? AND version = ?",
+            params,
+        )
+    if event is not None:
+        append_event(conn, event, task_id=task_id)
+    return get_task(conn, task_id)
+
+
+def fail_task(
+    conn, task_id, worker_id, lease_epoch, *, error=None, event=None
+) -> dict:
+    """把当前任务置为 failed；只允许 running 状态。"""
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
+    sets = ["status = ?", "pause_reason = NULL", "updated_at = ?"]
+    params = [TaskStatus.failed.value, _now()]
+    if error is not None:
+        sets.append("result = ?")
+        params.append(error)
+    params.append(task_id)
+    conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE task_id = ?", params)
+    if event is not None:
+        append_event(conn, event, task_id=task_id)
+    return get_task(conn, task_id)

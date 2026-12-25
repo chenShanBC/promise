@@ -2,7 +2,7 @@
 
 基于 Python 和 LangChain 的本地 Coding Agent。主流程是调用模型、执行模型请求的工具、把工具回执送回模型，直到模型给出回答。
 
-> **迭代 1–3 已完成。** 回归基线包含 Agent Loop、工作区和完全授权两种文件权限模式、Bash 优先执行及脱敏。Session/Turn/Task 状态与事件语义、SQLite 持久化与执行权基础已在 `runtime/` 和 `store/` 中实现，但尚未接入 CLI 与主循环；单任务循环和会话历史仍运行在内存中。断点续跑、Goal 和上下文预算见后续迭代计划。
+> **迭代 1–4 已完成。** 回归基线包含 Agent Loop、工作区和完全授权两种文件权限模式、Bash 优先执行及脱敏。Session/Turn/Task 状态与事件语义、SQLite 持久化、执行权栅栏、Tick 状态机、租约心跳、单机任务锁与断点续跑已接入 CLI 与主循环；任务、快照和工具回执默认落库。Goal、上下文预算与证据验收见后续迭代计划。
 
 ## 文档导航
 
@@ -14,10 +14,11 @@
 
 ## 当前实现
 
-- `cli.py` 加载配置、绑定工具、接收输入。
-- `agent.py` 负责模型与工具之间的循环，并保留对话历史。
+- `cli.py` 加载配置、绑定工具、接收输入，并提供 `--list`、`--resolve`、`--resume`。
+- `agent.py` 保留旧 `run_task` 签名与返回语义，内部委托给 Runtime Engine，继续维护多轮对话历史。
 - `tools.py` 提供目录列表、文件读取、新建文件、精确编辑和命令执行。
-- `store/` 提供 SQLite 表结构、事务、事件、快照、工具回执和租约栅栏，尚未接入 `cli.py` / `agent.py`。
+- `runtime/engine.py` 实现 Tick 状态机、接管、恢复与 `RunResult`；`runtime/lease.py` 提供独立心跳线程；`runtime/lock.py` 提供单机任务文件锁。
+- `store/` 提供 SQLite 表结构、事务、事件、快照、工具回执和租约栅栏，已接入 CLI 与 Engine。
 
 ## 进度
 
@@ -27,7 +28,7 @@
 | 1 | 基础测试与标准 Agent Loop | 完成 |
 | 2 | Session、Turn、Task 状态与事件机制 | 完成 |
 | 3 | SQLite 持久化与事务一致性 | 完成 |
-| 4 | Tick 调度、安全恢复、断点续跑 | 未开始 |
+| 4 | Tick 调度、安全恢复、断点续跑 | 完成 |
 | 5 | 动态预算、取消、用户干预、最小停滞检测 | 未开始 |
 | 6 | 自动上下文压缩与历史摘要 | 未开始 |
 | 7 | 基于证据的任务验收 | 未开始 |
@@ -54,6 +55,8 @@ python -m venv .venv
 
 通过环境变量或根目录的 `.env` 设置 `LLM_API_KEY`、`LLM_MODEL` 和可选的 `LLM_BASE_URL`。程序从 `cli.py` 所在目录逐级向上查找，加载最近的一份 `.env`。搜索在 Git 仓库根目录结束。已有的同名环境变量优先。模型服务须支持 Chat Completions 工具调用。
 
+任务与会话默认落库到 `PROMISE_HOME`（默认 `~/.promise`）：数据库为 `{PROMISE_HOME}/promise.db`，任务锁目录为 `{PROMISE_HOME}/locks`。`PROMISE_LEASE_SECONDS` 控制执行租约时长，默认 30 秒。`PROMISE_HOME` 是敏感目录，内部会保存执行所需的原始工具参数；请按敏感数据处理。`--list` 和 `--resolve` 不要求模型配置，但会确保数据库存在。
+
 ## 运行
 
 ```cmd
@@ -65,7 +68,22 @@ python -m promise_pi --cwd "D:\path\to\python-project"
 
 传入任务时先执行这条任务，再显示 `promise>` 等待下一条输入。省略任务时直接显示提示符。后续任务沿用同一段对话历史，输入 `/exit` 结束。输入流关闭时返回最近一条任务的退出码，没有执行过任务时返回 `0`。
 
-`--max-model-calls` 默认是 8，最后一轮如果仍收到工具请求，程序会停止执行。会话历史保存在内存中，进程结束后不保留。
+每次调用会新建 Session 与 Turn，任务、快照、工具回执和事件落库；多轮交互的会话历史仍保存在内存中，并作为新 Turn 的初始历史写入快照。`--max-model-calls` 在迭代 4 仍默认是 8，最后一轮如果仍收到工具请求，任务会暂停在 `budget`，不执行该批工具。
+
+## 任务查询与断点续跑
+
+```cmd
+python -m promise_pi --list
+python -m promise_pi --resolve TASK_ID CALL_ID retry --batch 0
+python -m promise_pi --resume TASK_ID --permission-mode workspace
+```
+
+- `--list` 打印 `task_id`、状态、阶段、暂停原因、`step_count`、`model_calls` 和更新时间。
+- `--resolve` 人工核对 `paused(unknown_effect)` 的工具调用。`DECISION` 为 `success`、`error` 或 `retry`；同一 `call_id` 出现在多个批次时必须用 `--batch` 指定批次。核对后任务变为 `paused(interrupted)`，可继续 `--resume`。
+- `--resume` 必须显式传入 `--permission-mode`，使用任务记录的 `workspace`（忽略 `--cwd`），并用快照恢复历史；没有快照时才注入当前系统提示。权限模式不落库，恢复时由用户保证与创建时一致。
+- 运行中按 Ctrl+C 会把当前任务暂停为 `paused(interrupted)`，打印 `task_id` 并返回 130。若中断落在 `write`、`edit` 或 `shell` 执行中，工具调用会保留 `running`；下一次 `--resume` 会把它置为 `unknown_effect` 并暂停，必须先 `--resolve` 才能继续，不会自动重试写入。
+- 崩溃接管以租约过期和任务文件锁为准，`kill -9` 后最多等待 `PROMISE_LEASE_SECONDS`（默认 30 秒）才能接管；`--resume` 遇到“锁空闲但租约未过期”会提示并等待到期后重试一次。启动恢复目前只提供 `Engine.recover_on_startup()` 候选扫描，CLI 不会自动调用；没有流式输出，也没有真实 `shell` 子进程树回收。
+- 迭代 4 中正常答完的任务仍停在 `paused(approval_required)`，证据验收与 `completed` 语义在迭代 7 补齐。
 
 ## 项目说明
 

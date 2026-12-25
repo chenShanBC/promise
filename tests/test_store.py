@@ -6,7 +6,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from promise_pi.runtime import EventType, PauseReason, TaskPhase, TaskStatus, make_event
 from promise_pi.store import (
@@ -17,8 +17,11 @@ from promise_pi.store import (
     commit_tool_result,
     commit_verification,
     connect,
+    create_initial_snapshot,
     create_session,
     create_turn,
+    fail_task,
+    finish_step,
     get_latest_snapshot,
     get_session,
     get_snapshot_messages,
@@ -499,3 +502,103 @@ def test_claim_task_is_atomic_across_connections(tmp_path):
         assert not errors
         assert all(not thread.is_alive() for thread in threads)
         assert [value for value in results if value is not None] == [1]
+
+
+def test_create_initial_snapshot_is_idempotent(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    with transaction(conn):
+        snapshot = create_initial_snapshot(
+            conn,
+            "t1",
+            "w1",
+            epoch,
+            history=[HumanMessage(content="system")],
+            messages=[HumanMessage(content="fix tests")],
+        )
+    assert snapshot["version"] == 1
+    assert snapshot["phase"] == TaskPhase.await_model.value
+    assert snapshot["pending_calls_json"] == "[]"
+    assert snapshot["cursor"] is None
+    assert snapshot["candidate_answer"] is None
+    assert [message.content for message in get_snapshot_messages(conn, "t1")] == [
+        "fix tests"
+    ]
+
+    with transaction(conn):
+        again = create_initial_snapshot(
+            conn,
+            "t1",
+            "w1",
+            epoch,
+            history=[],
+            messages=[HumanMessage(content="different")],
+        )
+    assert again["version"] == 1
+    assert [message.content for message in get_snapshot_messages(conn, "t1")] == [
+        "fix tests"
+    ]
+
+
+def test_finish_step_updates_task_and_snapshot(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    with transaction(conn):
+        create_initial_snapshot(
+            conn, "t1", "w1", epoch, history=[], messages=[HumanMessage(content="task")]
+        )
+        commit_model_reply(
+            conn,
+            "t1",
+            "w1",
+            epoch,
+            phase=TaskPhase.await_tools,
+            history=[],
+            messages=[
+                HumanMessage(content="task"),
+                AIMessage(content="", tool_calls=[{"name": "read", "args": {}, "id": "c1"}]),
+            ],
+            pending_calls=[{"batch": 0, "call_id": "c1", "tool_name": "read", "args": {}}],
+        )
+        mark_tool_started(
+            conn, "t1", 0, "c1", 1234, "w1", epoch, tool_name="read", args={}
+        )
+        commit_tool_result(
+            conn, "t1", 0, "c1", "w1", epoch, status="success", receipt="ok",
+            cursor={"batch": 0, "call_id": "c1"},
+        )
+        task = finish_step(
+            conn,
+            "t1",
+            "w1",
+            epoch,
+            messages=[
+                HumanMessage(content="task"),
+                AIMessage(content="", tool_calls=[{"name": "read", "args": {}, "id": "c1"}]),
+                ToolMessage(content="ok", name="read", tool_call_id="c1", status="success"),
+            ],
+        )
+    assert task["step_count"] == 1
+    assert task["phase"] == TaskPhase.await_model.value
+    snapshot = get_latest_snapshot(conn, "t1")
+    assert snapshot["phase"] == TaskPhase.await_model.value
+    assert snapshot["pending_calls_json"] == "[]"
+    assert snapshot["cursor"] is None
+    assert [message.content for message in get_snapshot_messages(conn, "t1")] == [
+        "task",
+        "",
+        "ok",
+    ]
+
+
+def test_fail_task_records_error(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    with transaction(conn):
+        task = fail_task(conn, "t1", "w1", epoch, error="invalid")
+    assert task["status"] == TaskStatus.failed.value
+    assert task["pause_reason"] is None
+    assert task["result"] == "invalid"
+    with pytest.raises(LeaseLost):
+        with transaction(conn):
+            fail_task(conn, "t1", "w1", epoch, error="again")

@@ -38,11 +38,13 @@ class EventType(str, Enum):
 
     verify_passed = "verify_passed"
     verify_failed = "verify_failed"
+    verify_pending = "verify_pending"
 
     context_summarized = "context_summarized"
     plan_updated = "plan_updated"
     stagnation_detected = "stagnation_detected"
     lease_taken_over = "lease_taken_over"
+    takeover_skipped = "takeover_skipped"
     worker_heartbeat = "worker_heartbeat"
     budget_exceeded = "budget_exceeded"
 
