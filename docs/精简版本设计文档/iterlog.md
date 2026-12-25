@@ -96,6 +96,16 @@
 
 新增 `promise_pi/store/`（`__init__.py`、`db.py`、`repo.py`）与 `tests/test_store.py`，把迭代 2 的状态与事件语义落到 SQLite；包含 5 张数据表 + `schema_version`、显式事务、租约认领与执行权栅栏。本代不改 `agent.py` / `cli.py` / `tools.py`，不写 engine/lease/lock，不引入环境变量；数据库路径由调用方传入。
 
+### 主要变动
+
+- **SQLite 持久化**：数据库是一个 `.db` 文件，包含 `sessions`、`tasks`、`events`、`task_snapshots`、`tool_calls` 五张数据表和 `schema_version`。迭代 2 的状态、事件从“只定义在内存里”变成可跨进程、跨重启保存的持久数据。
+- **事务一致性**：`connect` 启用 WAL、外键和 `busy_timeout`；`transaction(conn)` 使用 `BEGIN IMMEDIATE`，异常全部回滚。repo 函数不自行提交，由调用方把一次 Tick 相关写入包在同一事务里，保证状态、事件、快照、回执同生同灭。
+- **租约与执行权**：`claim_task` 认领任务并递增 `lease_epoch`；`heartbeat` 续租，`lease_expires_at` 判断过期；带栅栏写接口同时校验 `worker_id + lease_epoch` 和任务状态，不满足抛 `LeaseLost`，防止旧 worker 覆盖新 worker，或任务暂停后被继续写入。
+- **repo 语义接口**：SQL 集中在 `repo.py`，对外提供 `commit_model_reply`、`mark_tool_started`、`commit_tool_result`、`pause_task`、`resume_task`、`resolve_unknown` 等业务动作，而不是通用增删改查。
+- **未知副作用核对**：`resolve_unknown` 只接受 `paused(unknown_effect)` 且无回执的工具调用；`success/error` 写人工回执，`retry` 重置为 `pending`；任务保持暂停，`pause_reason` 变为 `interrupted`。
+- **消息持久化**：LangChain 消息用 `message_to_dict` / `messages_from_dict` 存取，`get_snapshot_messages` 用于读取快照消息。
+- **测试**：`tests/test_store.py` 覆盖表结构、事务回滚、事件 seq、认领/过期接管、旧 epoch 拒绝、暂停后写接口被拒、`resolve_unknown` 和跨连接并发认领。
+
 ### 文件
 
 - `promise_pi/store/db.py`：`connect`、`init_db`、`transaction`、`SCHEMA_VERSION = 1`；WAL / synchronous=NORMAL / foreign_keys=ON / busy_timeout=5000 / row_factory=Row / isolation_level=None；`transaction` 使用 `BEGIN IMMEDIATE`。
