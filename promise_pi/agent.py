@@ -18,6 +18,7 @@ from .store import (
     connect,
     create_session,
     create_turn,
+    get_task,
     init_db,
     transaction,
 )
@@ -47,9 +48,17 @@ def _print_result(result) -> None:
         else:
             print(f"任务失败：{result.reason}")
         return
+    if result.kind == "cancelled":
+        print("任务已取消")
+        return
     if result.kind == "paused":
         if result.reason == "budget":
-            print("已达到模型调用上限")
+            if result.budget_kind == "model_calls":
+                print("已达到模型调用上限")
+            else:
+                print(f"已达到预算上限（{result.budget_kind}）")
+        elif result.reason == "stagnation":
+            print(f"检测到停滞（{result.stagnation_kind or 'stagnation'}）")
         elif result.error:
             print(result.error)
         elif result.reason == "interrupted":
@@ -59,7 +68,20 @@ def _print_result(result) -> None:
         print(result.error)
 
 
-def run_task(model, tools_map, history, task, max_model_calls, *, redactor=None, workspace=None):
+def run_task(
+    model,
+    tools_map,
+    history,
+    task,
+    max_model_calls,
+    *,
+    redactor=None,
+    workspace=None,
+    max_steps=None,
+    max_tokens=None,
+    max_cost_cents=None,
+    max_runtime=None,
+):
     redactor = redactor or SecretRedactor()
     workspace_path = Path(workspace if workspace is not None else Path.cwd()).resolve()
     db_path = default_db_path()
@@ -92,6 +114,7 @@ def run_task(model, tools_map, history, task, max_model_calls, *, redactor=None,
                 task_id=task_id,
             )
 
+        print(f"任务 ID: {task_id}", flush=True)
         engine = Engine(
             conn,
             model,
@@ -100,6 +123,10 @@ def run_task(model, tools_map, history, task, max_model_calls, *, redactor=None,
             worker_id=str(uuid.uuid4()),
             redactor=redactor,
             max_model_calls=max_model_calls,
+            max_steps=max_steps,
+            max_tokens=max_tokens,
+            max_cost_cents=max_cost_cents,
+            max_runtime=max_runtime,
             event_sink=_terminal_sink,
         )
         result = engine.run_to_completion(task_id, initial_history=history)
@@ -117,6 +144,14 @@ def run_task(model, tools_map, history, task, max_model_calls, *, redactor=None,
             print(f"任务 {task_id} 状态: {status}{detail}")
             raise KeyboardInterrupt
 
+        final_task = result.task or get_task(conn, task_id)
+        if final_task is not None:
+            print(
+                f"任务 {task_id} 状态: {final_task['status']} "
+                f"model_calls={final_task['model_calls']} "
+                f"tokens_in={final_task['tokens_in']} "
+                f"tokens_out={final_task['tokens_out']}"
+            )
         _print_result(result)
         if result.kind == "completed":
             return 0

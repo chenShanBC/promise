@@ -4,6 +4,8 @@ from .db import SCHEMA_VERSION, connect, init_db, transaction
 from .repo import (
     LeaseLost,
     append_event,
+    cancel_paused_task,
+    cancel_task,
     claim_task,
     commit_model_reply,
     commit_tool_result,
@@ -36,6 +38,8 @@ __all__ = [
     "LeaseLost",
     "SCHEMA_VERSION",
     "append_event",
+    "cancel_paused_task",
+    "cancel_task",
     "claim_task",
     "commit_model_reply",
     "commit_tool_result",

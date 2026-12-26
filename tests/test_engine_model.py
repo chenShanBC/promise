@@ -123,7 +123,7 @@ def test_model_exception_pauses_interrupted(conn, tmp_path):
     assert task["pause_reason"] == "interrupted"
 
 
-def test_reaching_model_limit_pauses_without_executing_tools(conn, tmp_path):
+def test_reaching_model_limit_pauses_after_executing_tool_batch(conn, tmp_path):
     _make_task(conn)
     invoked = []
 
@@ -141,10 +141,17 @@ def test_reaching_model_limit_pauses_without_executing_tools(conn, tmp_path):
 
     assert result.kind == "paused"
     assert result.reason == "budget"
-    assert invoked == []
-    assert list_tool_calls(conn, "t1") == []
-    assert get_task(conn, "t1")["model_calls"] == 1
-    assert "model_replied" not in _event_types(conn)
+    assert result.budget_kind == "model_calls"
+    assert invoked == [{"path": "a"}]
+    assert [call["status"] for call in list_tool_calls(conn, "t1")] == ["success"]
+    task = get_task(conn, "t1")
+    assert task["model_calls"] == 1
+    assert task["step_count"] == 1
+    assert "model_replied" in _event_types(conn)
+    events = list_events(conn, task_id="t1")
+    budget = [event for event in events if event["event_type"] == "budget_exceeded"]
+    assert len(budget) == 1
+    assert json.loads(budget[0]["data_json"])["kind"] == "model_calls"
 
 
 def test_initial_snapshot_and_initial_history(conn, tmp_path):

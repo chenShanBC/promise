@@ -8,9 +8,11 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from promise_pi import cli
 from promise_pi.runtime.engine import default_db_path
+from promise_pi.runtime.events import EventType, make_event
 from promise_pi.runtime.lock import TaskLock
 from promise_pi.runtime.state import PauseReason
 from promise_pi.store import (
+    append_event,
     claim_task,
     commit_model_reply,
     connect,
@@ -41,6 +43,10 @@ def conn(tmp_path):
         yield connection
     finally:
         connection.close()
+
+
+def _eof(_prompt):
+    raise EOFError
 
 
 def _new_task(conn, task_id, workspace):
@@ -357,3 +363,213 @@ def test_modes_are_mutually_exclusive(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2
+
+
+def test_log_prints_events_in_seq_order_without_llm(conn, tmp_path, capsys, monkeypatch):
+    _new_task(conn, "task-log", tmp_path / "workspace")
+    with transaction(conn):
+        append_event(
+            conn,
+            make_event(EventType.turn_created, task_id="task-log"),
+            task_id="task-log",
+        )
+        append_event(
+            conn,
+            make_event(
+                EventType.tool_finished,
+                task_id="task-log",
+                tool_name="read",
+                status="success",
+            ),
+            task_id="task-log",
+        )
+        append_event(
+            conn,
+            make_event(EventType.turn_cancelled, task_id="task-log"),
+            task_id="task-log",
+        )
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--log", "task-log"])
+
+    assert cli.main() == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line]
+    assert lines[0].startswith("seq\tevent_type\t")
+    assert lines[1].startswith("1\tturn_created\t")
+    assert lines[2].startswith("2\ttool_finished\t")
+    assert lines[3].startswith("3\tturn_cancelled\t")
+
+
+def test_cancel_running_only_requests(conn, tmp_path, capsys, monkeypatch):
+    _new_task(conn, "task-cancel-running", tmp_path / "workspace")
+    with transaction(conn):
+        claim_task(conn, "task-cancel-running", "w1", 30)
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cancel", "task-cancel-running"])
+
+    assert cli.main() == 0
+    task = get_task(conn, "task-cancel-running")
+    assert task["status"] == "running"
+    assert task["cancel_requested"] == 1
+    assert "已请求取消" in capsys.readouterr().out
+
+
+def test_cancel_pending_only_requests(conn, tmp_path, capsys, monkeypatch):
+    _new_task(conn, "task-cancel-pending", tmp_path / "workspace")
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cancel", "task-cancel-pending"])
+
+    assert cli.main() == 0
+    task = get_task(conn, "task-cancel-pending")
+    assert task["status"] == "pending"
+    assert task["cancel_requested"] == 1
+    assert "第一个安全边界" in capsys.readouterr().out
+
+
+def test_cancel_paused_terminates(conn, tmp_path, capsys, monkeypatch):
+    _snapshot_task(conn, tmp_path, "task-cancel-paused", PauseReason.budget)
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cancel", "task-cancel-paused"])
+
+    assert cli.main() == 0
+    task = get_task(conn, "task-cancel-paused")
+    assert task["status"] == "cancelled"
+    assert task["pause_reason"] is None
+    assert task["cancel_requested"] == 1
+    assert "cancelled" in capsys.readouterr().out
+
+
+def test_cancel_unknown_effect_warns_before_discarding(
+    conn, tmp_path, capsys, monkeypatch
+):
+    _unknown_effect_task(conn, tmp_path, "task-cancel-unknown")
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cancel", "task-cancel-unknown"])
+
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    assert "警告" in out
+    assert "放弃未确认的副作用" in out
+    assert get_task(conn, "task-cancel-unknown")["status"] == "cancelled"
+
+
+def test_cancel_terminal_reports_without_error(conn, tmp_path, capsys, monkeypatch):
+    _new_task(conn, "task-cancel-terminal", tmp_path / "workspace")
+    with transaction(conn):
+        conn.execute(
+            "UPDATE tasks SET status = 'completed' WHERE task_id = ?",
+            ("task-cancel-terminal",),
+        )
+    capsys.readouterr()
+    monkeypatch.setattr(
+        sys, "argv", ["promise_pi", "--cancel", "task-cancel-terminal"]
+    )
+
+    assert cli.main() == 0
+    assert get_task(conn, "task-cancel-terminal")["status"] == "completed"
+    assert "终态" in capsys.readouterr().out
+
+
+def test_readonly_modes_reject_budget_options(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv", ["promise_pi", "--list", "--max-model-calls", "3"]
+    )
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert "预算参数" in capsys.readouterr().err
+
+
+def test_invalid_budget_option_is_rejected(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--max-model-calls", "0"])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert "--max-model-calls 必须大于 0" in capsys.readouterr().err
+
+
+def test_log_conflicts_with_task(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--log", "t1", "do it"])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+
+
+def test_normal_task_prints_task_id_and_statistics(conn, tmp_path, capsys, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _install_model(monkeypatch, [AIMessage(content="done")])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["promise_pi", "--cwd", str(workspace), "do it"],
+    )
+    monkeypatch.setattr("builtins.input", _eof)
+
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    assert "任务 ID:" in out
+    assert "model_calls=1" in out
+    assert "tokens_in=0" in out
+    assert "回答: done" in out
+
+
+def test_cli_max_model_calls_executes_batch_then_pauses(
+    conn, tmp_path, capsys, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("hello", encoding="utf-8")
+    _install_model(
+        monkeypatch,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "read", "args": {"path": "a.txt"}, "id": "c1"}
+                ],
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "promise_pi",
+            "--cwd",
+            str(workspace),
+            "--max-model-calls",
+            "1",
+            "read a.txt",
+        ],
+    )
+    monkeypatch.setattr("builtins.input", _eof)
+
+    assert cli.main() == 1
+    out = capsys.readouterr().out
+    assert "已达到模型调用上限" in out
+    assert "model_calls=1" in out
+
+
+def test_cli_budget_environment_is_used(conn, tmp_path, capsys, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("hello", encoding="utf-8")
+    _install_model(
+        monkeypatch,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "read", "args": {"path": "a.txt"}, "id": "c1"}
+                ],
+            )
+        ],
+    )
+    monkeypatch.setenv("PROMISE_MAX_MODEL_CALLS", "1")
+    monkeypatch.setattr(
+        sys, "argv", ["promise_pi", "--cwd", str(workspace), "read a.txt"]
+    )
+    monkeypatch.setattr("builtins.input", _eof)
+
+    assert cli.main() == 1
+    assert "已达到模型调用上限" in capsys.readouterr().out

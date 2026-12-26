@@ -239,3 +239,65 @@ resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict
 - `approval_required` 仍是占位：无工具回答在迭代 4 先暂停，真实证据验收与 `completed` 在迭代 7。
 - `max_model_calls` 仍是默认 8 的每轮上限；最后一轮返回工具调用时不执行该批工具，迭代 5 再改为默认无限。
 - 无流式输出、无自动进程树回收、无 schema 迁移框架；`--cwd` 在 `--resume` 下被忽略；`--resolve` 的 `call_id` 不唯一时必须用 `--batch`。
+
+## 2026-12-26 · 迭代 5 完成（动态预算、取消、用户干预与最小停滞检测）
+
+新增 `promise_pi/runtime/stagnation.py`、`tests/test_budget.py`、`tests/test_stagnation_min.py`；修改 `runtime/engine.py`、`store/repo.py`、`store/__init__.py`、`agent.py`、`cli.py` 及现有测试。数据库仍是 5 张数据表 + `schema_version`，`SCHEMA_VERSION` 保持 1；不改 `tools.py`、`runtime/state.py`。
+
+### 文件
+
+- `promise_pi/runtime/stagnation.py`：`ToolStep`、`StagnationHit`、稳定指纹与最小停滞判定。
+- `promise_pi/runtime/engine.py`：默认开放预算、用量与费用累计、取消检查点、工具回执/取消/停滞同事务提交、`RunResult` 新字段。
+- `promise_pi/store/repo.py`、`store/__init__.py`：`cancel_task`、`cancel_paused_task` 与导出。
+- `promise_pi/agent.py`：`run_task` 预算参数、任务 ID/统计输出、取消/预算/停滞提示。
+- `promise_pi/cli.py`：预算参数、`--log`、`--cancel`、`--list` 新列。
+- `tests/test_budget.py`、`tests/test_stagnation_min.py`：迭代 5 新测试；`tests/test_cli.py`、`test_store.py`、`test_engine_model.py`、`test_run_task_compat.py` 同步更新。
+
+### 主要变动
+
+- **预算默认开放**：`Engine`、CLI 的 `max_model_calls` 默认 `None`；环境变量或显式参数才启用。预算检查只在 `await_model` 开头、`reserve_model_call` 之前执行，并重新读取最新 `tasks` 行；顺序为 `model_calls → steps → tokens → cost_cents → runtime`。触界在同一个短事务中提交 `pause_task(budget)`、`turn_paused`、`budget_exceeded`，`data` 含 `kind/used/limit`。
+- **用量与费用**：从 `usage_metadata` 或 `response_metadata["token_usage"]` 读取 input/output；只有成功提交的模型回复才累计。`commit_model_reply` 仍写绝对值，由 Engine 先读当前值再加本次增量。费率用 Decimal 从字符串解析，“分 / 1K tokens”，输入与输出费用合并后按 `ROUND_HALF_UP` 单次舍入到整数分；未配置费率为 0。
+- **取消**：每个检查点重新查询 `cancel_requested`，不使用 tick 开头缓存的 task 字典；取消优先于预算和停滞。`cancel_task` 带 worker+epoch、只允许 running；`cancel_paused_task` 是用户动作、只允许 paused。工具结果提交时，回执、`tool_finished`、取消检查和停滞检查在同一事务；取消命中时保留回执只落 `cancelled`。
+- **停滞**：两条规则 `repeat_error`（错误规则优先）与 `repeat_call`；SHA-256 + 规范化 JSON，跨进程稳定；Engine 用脱敏后的回执文本、`exit_code=None`，不解析独立退出码。命中时回执/`tool_finished`、`pause_task(stagnation)`、`turn_paused`、`stagnation_detected` 同事务；本次运行不执行剩余工具，`--resume` 从剩余工具继续，复用已有回执时不重复判定。
+- **CLI**：新增 `--log TASK_ID`、`--cancel TASK_ID` 与 `--max-steps/--max-tokens/--max-cost-cents/--max-runtime`；只读/人工模式不要求 LLM，预算参数与只读模式同用时报错。`--list` 增加 tokens/cost 列。`--cancel` 对 running/pending 只写请求，对 paused 直接取消，对 `unknown_effect` 先打印警告，终态只报告状态。
+- **兼容包装**：`run_task` 保留位置参数 `max_model_calls` 与 0/1 语义，增加可选预算关键字；任务创建后打印 `task_id`，结束后打印状态与 model_calls/tokens 统计；取消返回 1。
+
+### 冻结接口（后续迭代只依赖这里）
+
+```text
+Engine(conn, model, tools_map, *, db_path=None, worker_id, redactor=None,
+       lease_seconds=None, lock_dir=None, max_model_calls=None, event_sink=None,
+       max_steps=None, max_tokens=None, max_cost_cents=None, max_runtime=None,
+       stagnation_repeat=None, cost_input_cents_per_1k=None,
+       cost_output_cents_per_1k=None)
+
+RunResult: kind（新增 cancelled）、task_id、task、reason、answer、error、
+           interrupted、budget_kind、stagnation_kind
+
+cancel_task(conn, task_id, worker_id, lease_epoch, *, event=None) -> dict
+cancel_paused_task(conn, task_id, *, event=None) -> dict
+
+run_task(model, tools_map, history, task, max_model_calls, *, redactor=None,
+         workspace=None, max_steps=None, max_tokens=None, max_cost_cents=None,
+         max_runtime=None) -> int
+```
+
+- **环境变量**：`PROMISE_MAX_MODEL_CALLS`、`PROMISE_MAX_STEPS`、`PROMISE_MAX_TOKENS`、`PROMISE_MAX_COST_CENTS`、`PROMISE_MAX_RUNTIME`、`PROMISE_STAGNATION_REPEAT`（默认 3）、`PROMISE_COST_INPUT_CENTS_PER_1K`、`PROMISE_COST_OUTPUT_CENTS_PER_1K`。
+- **事件 data**：`budget_exceeded` 含 `kind/used/limit`；`stagnation_detected` 含 `kind/signature/count`；`turn_cancelled` 含 `reason="cancelled"`。事件名只增不改，本代未新增事件类型。
+- **CLI**：`--log TASK_ID`、`--cancel TASK_ID`、`--max-model-calls`（默认 `None`）、`--max-steps`、`--max-tokens`、`--max-cost-cents`、`--max-runtime`。
+- **测试基线**：迭代 1–4 的 144 项 + 迭代 5 新增 41 项，共 185 项；测试仍用假模型与临时数据库，不访问真实网络。
+
+### 验收
+
+- `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`：185 passed。
+- 覆盖：默认不限连续 20 轮模型/工具循环；max_model_calls 在当前工具批次后暂停；steps/tokens/cost/runtime 触界；两次回复 tokens/cost 累计、无 usage、取消/无效回复不累计、Decimal 合并舍入；跨连接取消在模型/工具调用中生效且保留回执；预算/取消读取最新 DB；取消 running/paused/pending/terminal 分支；`--log` 按 seq 输出；停滞 repeat_call/repeat_error、不同参数不误判、命中后剩余工具不运行、resume 不重判旧窗口、事务回滚、取消优先；SHA-256 在不同 `PYTHONHASHSEED` 下稳定。
+
+### 已知限制 / 遗留
+
+- 预算检查点只在下一模型请求前；已经产生的最终回答不因 tokens/cost 越界丢弃。
+- 模型不返回 usage、取消或无效回复不提交 usage；这些调用仍计 `model_calls`，费用统计会少算。
+- 没有 `tool_calls` 预算，单批工具数量不设上限；`shell` 可启动子进程/递归脚本，父任务预算不覆盖，进程树回收与执行隔离留到迭代 10。
+- 停滞只做同错误/同调用的连续规则，不做无进展或跨 Turn 判断；本代不自动重规划。
+- 取消是协作式的，不杀正在执行的工具；running 依赖执行者在下一次安全边界处理，没有执行者时需等租约过期。
+- `paused(unknown_effect)` 上的 `--cancel` 会放弃未确认副作用，CLI 只打印警告；pending 取消要等任务启动后才落 cancelled。
+- CLI 仍不自动调用 `recover_on_startup`；无流式输出、无 schema 迁移框架、`permission_mode` 不入库；`approval_required` 仍是占位。

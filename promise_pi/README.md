@@ -2,7 +2,7 @@
 
 基于 Python 和 LangChain 的本地 Coding Agent。主流程是调用模型、执行模型请求的工具、把工具回执送回模型，直到模型给出回答。
 
-> **迭代 1–4 已完成。** 回归基线包含 Agent Loop、工作区和完全授权两种文件权限模式、Bash 优先执行及脱敏。Session/Turn/Task 状态与事件语义、SQLite 持久化、执行权栅栏、Tick 状态机、租约心跳、单机任务锁与断点续跑已接入 CLI 与主循环；任务、快照和工具回执默认落库。Goal、上下文预算与证据验收见后续迭代计划。
+> **迭代 1–5 已完成。** 回归基线包含 Agent Loop、工作区和完全授权两种文件权限模式、Bash 优先执行及脱敏。Session/Turn/Task 状态与事件语义、SQLite 持久化、执行权栅栏、Tick 状态机、租约心跳、单机任务锁、断点续跑、动态预算、协作式取消、事件查询与最小停滞检测已接入 CLI 与主循环；任务、快照和工具回执默认落库。Goal、上下文预算与证据验收见后续迭代计划。
 
 ## 文档导航
 
@@ -14,11 +14,11 @@
 
 ## 当前实现
 
-- `cli.py` 加载配置、绑定工具、接收输入，并提供 `--list`、`--resolve`、`--resume`。
-- `agent.py` 保留旧 `run_task` 签名与返回语义，内部委托给 Runtime Engine，继续维护多轮对话历史。
+- `cli.py` 加载配置、绑定工具、接收输入，并提供 `--list`、`--resolve`、`--resume`、`--log`、`--cancel` 及预算参数。
+- `agent.py` 保留旧 `run_task` 签名与返回语义，内部委托给 Runtime Engine，继续维护多轮对话历史并输出任务统计。
 - `tools.py` 提供目录列表、文件读取、新建文件、精确编辑和命令执行。
-- `runtime/engine.py` 实现 Tick 状态机、接管、恢复与 `RunResult`；`runtime/lease.py` 提供独立心跳线程；`runtime/lock.py` 提供单机任务文件锁。
-- `store/` 提供 SQLite 表结构、事务、事件、快照、工具回执和租约栅栏，已接入 CLI 与 Engine。
+- `runtime/engine.py` 实现 Tick 状态机、接管、恢复、预算、取消、最小停滞检测与 `RunResult`；`runtime/stagnation.py` 提供稳定指纹与连续窗口判断；`runtime/lease.py` 提供独立心跳线程；`runtime/lock.py` 提供单机任务文件锁。
+- `store/` 提供 SQLite 表结构、事务、事件、快照、工具回执、取消接口和租约栅栏，已接入 CLI 与 Engine。
 
 ## 进度
 
@@ -29,7 +29,7 @@
 | 2 | Session、Turn、Task 状态与事件机制 | 完成 |
 | 3 | SQLite 持久化与事务一致性 | 完成 |
 | 4 | Tick 调度、安全恢复、断点续跑 | 完成 |
-| 5 | 动态预算、取消、用户干预、最小停滞检测 | 未开始 |
+| 5 | 动态预算、取消、用户干预、最小停滞检测 | 完成 |
 | 6 | 自动上下文压缩与历史摘要 | 未开始 |
 | 7 | 基于证据的任务验收 | 未开始 |
 | 8 | Goal 持久化与自动持续执行 | 未开始 |
@@ -55,7 +55,11 @@ python -m venv .venv
 
 通过环境变量或根目录的 `.env` 设置 `LLM_API_KEY`、`LLM_MODEL` 和可选的 `LLM_BASE_URL`。程序从 `cli.py` 所在目录逐级向上查找，加载最近的一份 `.env`。搜索在 Git 仓库根目录结束。已有的同名环境变量优先。模型服务须支持 Chat Completions 工具调用。
 
-任务与会话默认落库到 `PROMISE_HOME`（默认 `~/.promise`）：数据库为 `{PROMISE_HOME}/promise.db`，任务锁目录为 `{PROMISE_HOME}/locks`。`PROMISE_LEASE_SECONDS` 控制执行租约时长，默认 30 秒。`PROMISE_HOME` 是敏感目录，内部会保存执行所需的原始工具参数；请按敏感数据处理。`--list` 和 `--resolve` 不要求模型配置，但会确保数据库存在。
+任务与会话默认落库到 `PROMISE_HOME`（默认 `~/.promise`）：数据库为 `{PROMISE_HOME}/promise.db`，任务锁目录为 `{PROMISE_HOME}/locks`。`PROMISE_LEASE_SECONDS` 控制执行租约时长，默认 30 秒。`PROMISE_HOME` 是敏感目录，内部会保存执行所需的原始工具参数；请按敏感数据处理。`--list`、`--log`、`--cancel` 和 `--resolve` 不要求模型配置，但会确保数据库存在。
+
+**预算默认开放。** 只有显式设置 CLI 参数、Engine 参数或环境变量时才限制：`PROMISE_MAX_MODEL_CALLS`（单次运行模型请求数）、`PROMISE_MAX_STEPS`（单次运行 step 数）、`PROMISE_MAX_TOKENS`（Turn 累计 token）、`PROMISE_MAX_COST_CENTS`（Turn 累计费用，分）、`PROMISE_MAX_RUNTIME`（单次运行秒数）。CLI 对应 `--max-model-calls`、`--max-steps`、`--max-tokens`、`--max-cost-cents`、`--max-runtime`，显式参数优先于环境变量。
+
+**费用是可选估算。** `PROMISE_COST_INPUT_CENTS_PER_1K` 与 `PROMISE_COST_OUTPUT_CENTS_PER_1K` 默认 0；不配置费率时 `cost_cents` 始终为 0，费用预算不会触发。费率按“分 / 1K tokens”解析为 Decimal；每次回复把输入与输出费用合并后按 `ROUND_HALF_UP` 舍入一次到整数分。只有成功提交的模型回复才累计 tokens/cost；未返回 usage 的调用不累计。`PROMISE_STAGNATION_REPEAT` 控制连续重复窗口，默认 3。
 
 ## 运行
 
@@ -68,22 +72,26 @@ python -m promise_pi --cwd "D:\path\to\python-project"
 
 传入任务时先执行这条任务，再显示 `promise>` 等待下一条输入。省略任务时直接显示提示符。后续任务沿用同一段对话历史，输入 `/exit` 结束。输入流关闭时返回最近一条任务的退出码，没有执行过任务时返回 `0`。
 
-每次调用会新建 Session 与 Turn，任务、快照、工具回执和事件落库；多轮交互的会话历史仍保存在内存中，并作为新 Turn 的初始历史写入快照。`--max-model-calls` 在迭代 4 仍默认是 8，最后一轮如果仍收到工具请求，任务会暂停在 `budget`，不执行该批工具。
+每次调用会新建 Session 与 Turn，任务、快照、工具回执和事件落库；多轮交互的会话历史仍保存在内存中，并作为新 Turn 的初始历史写入快照。任务结束后打印 `task_id`、`status`、`model_calls`、`tokens_in`、`tokens_out`。`--max-model-calls` 默认不限制；显式限制时，当前工具批次先执行完，在下一次模型请求前暂停在 `budget`。`--max-steps` / `--max-tokens` / `--max-cost-cents` / `--max-runtime` 同理；已经产生的最终回答不会因 tokens/cost 越界被丢弃。
 
 ## 任务查询与断点续跑
 
 ```cmd
 python -m promise_pi --list
+python -m promise_pi --log TASK_ID
+python -m promise_pi --cancel TASK_ID
 python -m promise_pi --resolve TASK_ID CALL_ID retry --batch 0
 python -m promise_pi --resume TASK_ID --permission-mode workspace
 ```
 
-- `--list` 打印 `task_id`、状态、阶段、暂停原因、`step_count`、`model_calls` 和更新时间。
+- `--list` 打印 `task_id`、状态、阶段、暂停原因、`step_count`、`model_calls`、更新时间、`tokens_in`、`tokens_out` 和 `cost_cents`。
+- `--log` 按 `seq` 打印任务事件（`seq`、`event_type`、`summary`、`data_json`、`created_at`）；不要求模型配置，不打印 prompt 正文或完整文件内容。
+- `--cancel` 取消 `running`、`paused` 或 `pending` 任务：`running` 只写入取消请求，执行者在下一次安全边界停止；`pending` 只写入请求，任务启动后在第一个安全边界取消；`paused` 直接落 `cancelled`，其中 `paused(unknown_effect)` 会先打印放弃副作用的警告。已经进入终态的任务只报告当前状态。
 - `--resolve` 人工核对 `paused(unknown_effect)` 的工具调用。`DECISION` 为 `success`、`error` 或 `retry`；同一 `call_id` 出现在多个批次时必须用 `--batch` 指定批次。核对后任务变为 `paused(interrupted)`，可继续 `--resume`。
-- `--resume` 必须显式传入 `--permission-mode`，使用任务记录的 `workspace`（忽略 `--cwd`），并用快照恢复历史；没有快照时才注入当前系统提示。权限模式不落库，恢复时由用户保证与创建时一致。
-- 运行中按 Ctrl+C 会把当前任务暂停为 `paused(interrupted)`，打印 `task_id` 并返回 130。若中断落在 `write`、`edit` 或 `shell` 执行中，工具调用会保留 `running`；下一次 `--resume` 会把它置为 `unknown_effect` 并暂停，必须先 `--resolve` 才能继续，不会自动重试写入。
+- `--resume` 必须显式传入 `--permission-mode`，使用任务记录的 `workspace`（忽略 `--cwd`），并用快照恢复历史；没有快照时才注入当前系统提示。权限模式不落库，恢复时由用户保证与创建时一致；预算参数对 `--resume` 生效，`tasks.model_calls` 等统计继续累计。
+- 取消是协作式的：不杀正在执行的工具，不覆盖已落盘回执；`--cancel` 对 `running` 不等待。`Ctrl+C` 与取消不同：`Ctrl+C` 把任务暂停为 `paused(interrupted)` 并返回 130，可由 `--resume` 继续；`--cancel` 落终态 `cancelled`。若中断落在 `write`、`edit` 或 `shell` 执行中，工具调用会保留 `running`；下一次 `--resume` 会把它置为 `unknown_effect` 并暂停，必须先 `--resolve` 才能继续，不会自动重试写入。
 - 崩溃接管以租约过期和任务文件锁为准，`kill -9` 后最多等待 `PROMISE_LEASE_SECONDS`（默认 30 秒）才能接管；`--resume` 遇到“锁空闲但租约未过期”会提示并等待到期后重试一次。启动恢复目前只提供 `Engine.recover_on_startup()` 候选扫描，CLI 不会自动调用；没有流式输出，也没有真实 `shell` 子进程树回收。
-- 迭代 4 中正常答完的任务仍停在 `paused(approval_required)`，证据验收与 `completed` 语义在迭代 7 补齐。
+- 最小停滞检测只判断连续重复错误或连续同参调用，默认窗口 3；命中后本次运行不执行该批剩余工具，`--resume` 从剩余工具继续。正常答完的任务仍停在 `paused(approval_required)`，证据验收与 `completed` 语义在迭代 7 补齐。
 
 ## 项目说明
 
@@ -102,6 +110,15 @@ python -m promise_pi --cwd "D:\path\to\python-project" --permission-mode full
 ```
 
 两种模式都以 `--cwd` 为相对路径基准。`write` 创建新文件，`edit` 修改已有文件。
+
+## 预算、取消与停滞的边界
+
+- **预算检查点是下一次模型请求前**：已经产生的最终回答不会因为 tokens/cost 越界被丢弃；触界后只阻止继续调用模型。`model_calls` / `steps` / `runtime` 按单次运行重置，`tokens_in` / `tokens_out` / `cost_cents` 按 Turn 累计。
+- **缺失或不完整 usage 不累计**：模型不返回 usage 时 tokens/cost 不增长，配置的 token/cost 预算不会触发；被取消或无效回复的模型调用只计 `model_calls`，不计 tokens/cost，费用统计会少算这些调用。
+- **没有工具调用次数预算**：`steps` 只统计模型请求与工具批次轮次，一个 step 可包含多个工具调用，单批工具数量不设上限。`shell` 可启动子进程或递归脚本，父任务预算不覆盖它们；进程树回收与执行隔离留到迭代 10。
+- **停滞只用两条最小规则**：连续相同错误指纹或连续相同调用指纹，不判断“无进展”，不跨 Turn，不是语义级卡死检测。
+- **取消是协作式的**：不杀正在执行的工具；`running` 任务依赖执行者在安全边界检查取消请求。对 `paused(unknown_effect)` 执行 `--cancel` 会放弃未确认的副作用，CLI 只打印警告，不提供交互确认。
+- **`approval_required` 仍是占位**：无工具回答在迭代 5 仍暂停在此状态，真正的证据验收与 `completed` 语义在迭代 7 补齐。
 
 ## 工具与命令执行
 

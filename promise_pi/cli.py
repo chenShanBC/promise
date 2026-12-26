@@ -18,11 +18,14 @@ from .agent import run_task
 from .redaction import SecretRedactor
 from .runtime.engine import Engine, default_db_path
 from .store import (
+    cancel_paused_task,
     connect,
     get_snapshot,
     get_task,
     init_db,
+    list_events,
     list_tasks,
+    request_cancel,
     resolve_unknown,
     transaction,
 )
@@ -109,7 +112,10 @@ def _lease_wait_seconds(task: dict | None) -> float:
 def _handle_list() -> int:
     conn, _ = _ensure_db()
     try:
-        print("task_id\tstatus\tphase\tpause_reason\tstep_count\tmodel_calls\tupdated_at")
+        print(
+            "task_id\tstatus\tphase\tpause_reason\tstep_count\tmodel_calls\t"
+            "updated_at\ttokens_in\ttokens_out\tcost_cents"
+        )
         for task in list_tasks(conn):
             values = [
                 task["task_id"],
@@ -119,11 +125,78 @@ def _handle_list() -> int:
                 task["step_count"],
                 task["model_calls"],
                 task["updated_at"],
+                task["tokens_in"],
+                task["tokens_out"],
+                task["cost_cents"],
             ]
             print("\t".join(str(value) for value in values))
     finally:
         conn.close()
     return 0
+
+
+def _handle_log(task_id: str) -> int:
+    conn, _ = _ensure_db()
+    try:
+        if get_task(conn, task_id) is None:
+            print(f"任务 {task_id} 不存在")
+            return 1
+        events = list_events(conn, task_id=task_id)
+        events.sort(
+            key=lambda event: (
+                event["seq"] is None,
+                event["seq"] if event["seq"] is not None else 0,
+                event["event_id"],
+            )
+        )
+        print("seq\tevent_type\tsummary\tdata_json\tcreated_at")
+        for event in events:
+            values = [
+                event["seq"] if event["seq"] is not None else "-",
+                event["event_type"],
+                event["summary"] if event["summary"] is not None else "-",
+                event["data_json"] if event["data_json"] is not None else "-",
+                event["created_at"],
+            ]
+            print("\t".join(str(value) for value in values))
+        return 0
+    finally:
+        conn.close()
+
+
+def _handle_cancel(task_id: str) -> int:
+    conn, _ = _ensure_db()
+    try:
+        task = get_task(conn, task_id)
+        if task is None:
+            print(f"任务 {task_id} 不存在")
+            return 1
+        status = task["status"]
+        if status == "running":
+            with transaction(conn):
+                request_cancel(conn, task_id)
+            print("已请求取消，执行者将在安全边界停止")
+            return 0
+        if status == "pending":
+            with transaction(conn):
+                request_cancel(conn, task_id)
+            print("已请求取消；任务启动后将在第一个安全边界取消")
+            return 0
+        if status == "paused":
+            if task["pause_reason"] == "unknown_effect":
+                print("警告：取消将放弃未确认的副作用；如需保留请先用 --resolve 核对")
+            try:
+                with transaction(conn):
+                    cancel_paused_task(conn, task_id)
+            except (ValueError, sqlite3.Error) as exc:
+                print(f"无法取消任务：{exc}", file=sys.stderr)
+                return 1
+            print(f"任务 {task_id} 已取消（cancelled）")
+            return 0
+        print(f"任务 {task_id} 当前已是终态：{status}")
+        return 0
+    finally:
+        conn.close()
 
 
 def _handle_resolve(task_id: str, call_id: str, decision: str, batch) -> int:
@@ -211,6 +284,10 @@ def _resume(parser, args, redactor) -> int:
             worker_id=str(uuid.uuid4()),
             redactor=redactor,
             max_model_calls=args.max_model_calls,
+            max_steps=args.max_steps,
+            max_tokens=args.max_tokens,
+            max_cost_cents=args.max_cost_cents,
+            max_runtime=args.max_runtime,
             event_sink=_print_event,
         )
         try:
@@ -267,7 +344,14 @@ def main() -> int:
         "--command-timeout", type=int, default=DEFAULT_COMMAND_TIMEOUT,
         help="命令工具超时秒数（默认 %(default)s）",
     )
-    parser.add_argument("--max-model-calls", type=int, default=8, help="每次任务的模型调用上限（默认 8）")
+    parser.add_argument(
+        "--max-model-calls", type=int, default=None,
+        help="本次运行的模型调用上限（默认不限制，由环境变量或无限决定）",
+    )
+    parser.add_argument("--max-steps", type=int, default=None, help="本次运行的 step 上限")
+    parser.add_argument("--max-tokens", type=int, default=None, help="Turn 累计 token 上限")
+    parser.add_argument("--max-cost-cents", type=int, default=None, help="Turn 累计费用上限（分）")
+    parser.add_argument("--max-runtime", type=int, default=None, help="本次运行时长上限（秒）")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--resume", metavar="TASK_ID", help="恢复一个已有任务")
     modes.add_argument(
@@ -275,19 +359,42 @@ def main() -> int:
         help="人工核对未知副作用：DECISION 为 success、error 或 retry",
     )
     modes.add_argument("--list", action="store_true", help="列出任务")
+    modes.add_argument("--log", metavar="TASK_ID", help="按 seq 打印任务事件")
+    modes.add_argument("--cancel", metavar="TASK_ID", help="取消任务")
     parser.add_argument("--batch", type=int, default=None, help="与 --resolve 配合指定工具批次")
     parser.add_argument("task", nargs="?", help="会话的第一条任务。省略时直接等待输入")
     args = parser.parse_args()
-    if args.max_model_calls < 1:
-        parser.error("--max-model-calls 必须大于 0")
+    budget_options = {
+        "--max-model-calls": args.max_model_calls,
+        "--max-steps": args.max_steps,
+        "--max-tokens": args.max_tokens,
+        "--max-cost-cents": args.max_cost_cents,
+        "--max-runtime": args.max_runtime,
+    }
+    for option, value in budget_options.items():
+        if value is not None and value < 1:
+            parser.error(f"{option} 必须大于 0")
     if args.task is not None and not args.task.strip():
         parser.error("任务不能为空")
     if args.batch is not None and args.resolve is None:
         parser.error("--batch 只能和 --resolve 一起使用")
     if args.resolve is not None and args.resolve[2] not in {"success", "error", "retry"}:
         parser.error("DECISION 必须是 success、error 或 retry")
-    if (args.resume or args.resolve or args.list) and args.task is not None:
-        parser.error("--resume、--resolve、--list 不能与任务同时使用")
+    if (
+        args.resume
+        or args.resolve is not None
+        or args.list
+        or args.log is not None
+        or args.cancel is not None
+    ) and args.task is not None:
+        parser.error("--resume、--resolve、--list、--log、--cancel 不能与任务同时使用")
+    if (
+        args.list
+        or args.resolve is not None
+        or args.log is not None
+        or args.cancel is not None
+    ) and any(value is not None for value in budget_options.values()):
+        parser.error("预算参数不能与 --list、--log、--cancel、--resolve 同时使用")
 
     _load_environment()
 
@@ -295,6 +402,10 @@ def main() -> int:
         return _handle_list()
     if args.resolve is not None:
         return _handle_resolve(args.resolve[0], args.resolve[1], args.resolve[2], args.batch)
+    if args.log is not None:
+        return _handle_log(args.log)
+    if args.cancel is not None:
+        return _handle_cancel(args.cancel)
 
     redactor = SecretRedactor()
     if args.resume:
@@ -315,12 +426,18 @@ def main() -> int:
     tools_map = {tool.name: tool for tool in tools}
     history = [SystemMessage(content=redactor.text(system_prompt))]
 
+    budget_kwargs = {
+        "max_steps": args.max_steps,
+        "max_tokens": args.max_tokens,
+        "max_cost_cents": args.max_cost_cents,
+        "max_runtime": args.max_runtime,
+    }
     try:
         exit_code = 0
         if args.task is not None:
             exit_code = run_task(
                 model, tools_map, history, args.task, args.max_model_calls,
-                redactor=redactor, workspace=workspace,
+                redactor=redactor, workspace=workspace, **budget_kwargs,
             )
         while True:
             try:
@@ -332,7 +449,7 @@ def main() -> int:
             if task:
                 exit_code = run_task(
                     model, tools_map, history, task, args.max_model_calls,
-                    redactor=redactor, workspace=workspace,
+                    redactor=redactor, workspace=workspace, **budget_kwargs,
                 )
     except KeyboardInterrupt:
         print("\n任务已中断", file=sys.stderr)

@@ -515,6 +515,48 @@ def request_cancel(conn, task_id) -> bool:
     return cursor.rowcount == 1
 
 
+def cancel_task(conn, task_id, worker_id, lease_epoch, *, event=None) -> dict:
+    """执行者在安全边界把 running 任务落为 cancelled。"""
+    _require_lease(conn, task_id, worker_id, lease_epoch, status=TaskStatus.running)
+    cursor = conn.execute(
+        "UPDATE tasks SET status = ?, pause_reason = NULL, cancel_requested = 1, "
+        "updated_at = ? WHERE task_id = ? AND status = ?",
+        (
+            TaskStatus.cancelled.value,
+            _now(),
+            task_id,
+            TaskStatus.running.value,
+        ),
+    )
+    if cursor.rowcount != 1:
+        raise ValueError("任务不在 running 状态，不能取消")
+    if event is not None:
+        append_event(conn, event, task_id=task_id)
+    return get_task(conn, task_id)
+
+
+def cancel_paused_task(conn, task_id, *, event=None) -> dict:
+    """用户动作：直接取消 paused 任务，不校验 worker/lease。"""
+    task = get_task(conn, task_id)
+    if task is None or task["status"] != TaskStatus.paused.value:
+        raise ValueError("只有 paused 任务可以由用户直接取消")
+    cursor = conn.execute(
+        "UPDATE tasks SET status = ?, pause_reason = NULL, cancel_requested = 1, "
+        "updated_at = ? WHERE task_id = ? AND status = ?",
+        (
+            TaskStatus.cancelled.value,
+            _now(),
+            task_id,
+            TaskStatus.paused.value,
+        ),
+    )
+    if cursor.rowcount != 1:
+        raise ValueError("任务不在 paused 状态，不能取消")
+    if event is not None:
+        append_event(conn, event, task_id=task_id)
+    return get_task(conn, task_id)
+
+
 def resolve_unknown(conn, task_id, call_id, decision, *, batch=None) -> dict:
     if decision not in _MANUAL_DECISIONS:
         raise ValueError("decision 必须是 success、error 或 retry")

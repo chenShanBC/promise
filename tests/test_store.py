@@ -12,6 +12,8 @@ from promise_pi.runtime import EventType, PauseReason, TaskPhase, TaskStatus, ma
 from promise_pi.store import (
     LeaseLost,
     append_event,
+    cancel_paused_task,
+    cancel_task,
     claim_task,
     commit_model_reply,
     commit_tool_result,
@@ -370,6 +372,72 @@ def test_request_cancel_without_lease(conn):
     with transaction(conn):
         assert request_cancel(conn, "t1") is True
     assert get_task(conn, "t1")["cancel_requested"] == 1
+
+
+def test_cancel_task_fences_status_and_records_event(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    event = make_event("turn_cancelled", task_id="t1", reason="cancelled")
+    with transaction(conn):
+        task = cancel_task(conn, "t1", "w1", epoch, event=event)
+    assert task["status"] == TaskStatus.cancelled.value
+    assert task["pause_reason"] is None
+    assert task["cancel_requested"] == 1
+    assert [item["event_type"] for item in list_events(conn, task_id="t1")] == [
+        "turn_cancelled"
+    ]
+
+    with pytest.raises(LeaseLost):
+        with transaction(conn):
+            cancel_task(conn, "t1", "w1", epoch)
+
+
+def test_cancel_paused_task_is_user_action(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    with transaction(conn):
+        pause_task(conn, "t1", "w1", epoch, PauseReason.budget)
+        task = cancel_paused_task(conn, "t1")
+    assert task["status"] == TaskStatus.cancelled.value
+    assert task["pause_reason"] is None
+    assert task["cancel_requested"] == 1
+
+    with pytest.raises(ValueError):
+        with transaction(conn):
+            cancel_paused_task(conn, "t1")
+
+
+def test_commit_model_reply_writes_absolute_usage(conn):
+    _new_task(conn)
+    epoch = _claim(conn)
+    with transaction(conn):
+        commit_model_reply(
+            conn,
+            "t1",
+            "w1",
+            epoch,
+            phase=TaskPhase.await_model,
+            history=[],
+            messages=[],
+            tokens_in=10,
+            tokens_out=5,
+            cost_cents=3,
+        )
+    with transaction(conn):
+        commit_model_reply(
+            conn,
+            "t1",
+            "w1",
+            epoch,
+            phase=TaskPhase.await_model,
+            history=[],
+            messages=[],
+            tokens_in=3,
+            tokens_out=2,
+            cost_cents=1,
+        )
+    task = get_task(conn, "t1")
+    assert (task["tokens_in"], task["tokens_out"], task["cost_cents"]) == (3, 2, 1)
 
 
 def test_resolve_unknown_retry_then_resume(conn):

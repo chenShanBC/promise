@@ -5,7 +5,14 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from promise_pi.agent import run_task
 from promise_pi.runtime.engine import default_db_path
-from promise_pi.store import connect, get_latest_snapshot, list_tasks, list_tool_calls
+from promise_pi.store import (
+    connect,
+    get_latest_snapshot,
+    list_tasks,
+    list_tool_calls,
+    request_cancel,
+    transaction,
+)
 
 
 class FakeModel:
@@ -146,7 +153,7 @@ def test_invalid_reply_returns_one_without_history(capsys):
     assert "模型回复不完整或工具调用格式无效" in capsys.readouterr().out
 
 
-def test_last_tool_call_is_not_executed(capsys):
+def test_last_tool_call_is_executed_then_pauses_for_budget(capsys):
     invoked = []
 
     class FakeTool:
@@ -163,10 +170,17 @@ def test_last_tool_call_is_not_executed(capsys):
     ])
 
     assert run_task(model, {"read": FakeTool()}, history, "read a", 1) == 1
-    assert invoked == []
-    assert history == []
+    assert invoked == [{"path": "a"}]
+    assert [type(message) for message in history] == [
+        HumanMessage,
+        AIMessage,
+        ToolMessage,
+    ]
     task = _db_tasks()[0]
+    assert task["status"] == "paused"
     assert task["pause_reason"] == "budget"
+    assert task["model_calls"] == 1
+    assert task["step_count"] == 1
     assert "已达到模型调用上限" in capsys.readouterr().out
 
 
@@ -182,3 +196,24 @@ def test_keyboard_interrupt_pauses_and_reraises_with_task_id(capsys):
     assert task["pause_reason"] == "interrupted"
     out = capsys.readouterr().out
     assert task["task_id"] in out
+
+
+def test_cancel_returns_one_and_prints_cancelled(capsys):
+    class CancellingModel:
+        def invoke(self, messages):
+            conn = connect(default_db_path())
+            try:
+                task = list_tasks(conn)[0]
+                with transaction(conn):
+                    request_cancel(conn, task["task_id"])
+            finally:
+                conn.close()
+            return AIMessage(content="done")
+
+    history = []
+    assert run_task(CancellingModel(), {}, history, "do it", 1) == 1
+    assert history == []
+    task = _db_tasks()[0]
+    assert task["status"] == "cancelled"
+    assert task["model_calls"] == 1
+    assert "任务已取消" in capsys.readouterr().out
