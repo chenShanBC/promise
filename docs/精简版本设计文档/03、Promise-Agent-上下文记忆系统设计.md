@@ -3,6 +3,10 @@
 > 定位：跨迭代总体设计 v1（2026-12-26）。本文不是某一代的施工稿；`iterations/iter06.md` 是“会话内上下文压缩”的第一个可执行切片，长期记忆和更强的压缩能力在后续阶段落地。
 > 设计参考：[wish 上下文压缩](D:/study/myself/Benchmark/wish/core/src/session/context/compaction.rs)、[Emperor 记忆文档](D:/study/myself/Benchmark/emperor-agent/docs/user/models-memory-attachments.md)、[Harness 压缩实现](D:/study/myself/Benchmark/Deepseek-Harness/packages/compaction/compaction-basic/README.md)、[Codex compact](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs)、[PiDeck agent-memory](D:/study/myself/Benchmark/piDesk/docs/agent-memory.md)。
 
+![Promise-Agent 上下文记忆系统三层平面图](assets/context-memory-system.png)
+
+*图 1：上下文平面、执行与原始日志平面、长期记忆平面，以及检查点、核心记忆和 episode 的流向。*
+
 ## 0. 一页结论
 
 **不要试图用一个“最近 N 条 + 摘要”的机制同时解决所有问题。** 把系统拆成三个互相配合、但各自有真相源的平面：
