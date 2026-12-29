@@ -1,9 +1,7 @@
 """Create coding tools bound to one workspace."""
 
-import fnmatch
 import locale
 import os
-import re
 import stat
 import subprocess
 from difflib import unified_diff
@@ -13,45 +11,11 @@ from tempfile import NamedTemporaryFile
 
 from langchain_core.tools import BaseTool, ToolException, tool
 
+from . import _search
+
 DEFAULT_COMMAND_TIMEOUT = 30
 MAX_OUTPUT = 8_000
 MAX_EDIT_BYTES = 1_000_000
-MAX_GLOB_RESULTS = 200
-MAX_GREP_MATCHES = 100
-MAX_GREP_FILE_BYTES = 1_000_000
-MAX_GREP_LINE_CHARS = 500
-IGNORED_DIRECTORIES = frozenset({
-    ".git", ".hg", ".svn", ".venv", "venv", "node_modules",
-    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-})
-
-
-def _is_ignored_directory(name: str) -> bool:
-    return name.lower() in IGNORED_DIRECTORIES
-
-
-def _is_protected_name(name: str) -> bool:
-    lowered = name.lower()
-    return lowered == ".env" or lowered.startswith(".env.")
-
-
-def _is_protected_file(path: Path) -> bool:
-    return _is_protected_name(path.name)
-
-
-def _glob_matches(relative_parts: tuple[str, ...], pattern_parts: tuple[str, ...]) -> bool:
-    """Match relative path segments, treating a full '**' segment as recursive."""
-    if not pattern_parts:
-        return not relative_parts
-    if pattern_parts[0] == "**":
-        return _glob_matches(relative_parts, pattern_parts[1:]) or (
-            bool(relative_parts) and _glob_matches(relative_parts[1:], pattern_parts)
-        )
-    if not relative_parts:
-        return False
-    return fnmatch.fnmatchcase(relative_parts[0], pattern_parts[0]) and _glob_matches(
-        relative_parts[1:], pattern_parts[1:]
-    )
 
 
 def create_tools(workspace: Path, *, command_timeout: int = DEFAULT_COMMAND_TIMEOUT) -> list[BaseTool]:
@@ -132,110 +96,24 @@ def create_tools(workspace: Path, *, command_timeout: int = DEFAULT_COMMAND_TIME
 
     @tool
     def glob(pattern: str) -> str:
-        """Find workspace files matching a glob pattern such as '**/*.py' or 'src/*.ts'."""
-        normalized = pattern.replace("\\", "/").strip()
-        if not normalized:
-            raise ToolException("pattern 不能为空")
-        if normalized.startswith("/") or Path(normalized).is_absolute():
-            raise ToolException("pattern 必须是工作区内的相对路径")
-        parts = tuple(part for part in normalized.split("/") if part not in ("", "."))
-        if not parts:
-            raise ToolException("pattern 不能为空")
-        if ".." in parts:
-            raise ToolException("pattern 不能包含 ..")
-
-        results: list[str] = []
-        truncated = False
-        for current, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = sorted(
-                name for name in dirnames
-                if not _is_ignored_directory(name)
-                and not _is_protected_name(name)
-                and not (Path(current) / name).is_symlink()
-            )
-            for name in sorted(filenames):
-                file_path = Path(current) / name
-                if _is_protected_file(file_path) or file_path.is_symlink():
-                    continue
-                relative = file_path.relative_to(root)
-                if not _glob_matches(relative.parts, parts):
-                    continue
-                if len(results) >= MAX_GLOB_RESULTS:
-                    truncated = True
-                    break
-                results.append(relative.as_posix())
-            if truncated:
-                break
-
-        if not results:
-            return "(no files)"
-        output = "\n".join(sorted(results))
-        if truncated:
-            output += f"\n… truncated (limited to {MAX_GLOB_RESULTS} files)"
-        return _limit_output(output)
+        """Find workspace files matching a glob such as '**/*.py' with scan limits."""
+        try:
+            return _limit_output(_search.find_paths(root, pattern, _search.ScanBudget()))
+        except _search.SearchError as exc:
+            raise ToolException(str(exc)) from exc
 
     @tool
-    def grep(pattern: str, path: str = ".") -> str:
-        """Search UTF-8 text files for a regular expression and return path:line: text."""
-        try:
-            compiled = re.compile(pattern)
-        except re.error as exc:
-            raise ToolException(f"无效的正则表达式：{exc}") from exc
+    def grep(pattern: str, path: str = ".", regex: bool = False) -> str:
+        """Search for literal text by default. Set regex=True for a regular expression.
 
+        Returns matching path:line: text and marks a partial search when limits are reached.
+        """
+        budget = _search.ScanBudget()
         target = workspace_path(path)
-        if target.is_file():
-            files = [target]
-        elif target.is_dir():
-            files = []
-            for current, dirnames, filenames in os.walk(target, followlinks=False):
-                dirnames[:] = sorted(
-                    name for name in dirnames
-                    if not _is_ignored_directory(name)
-                    and not _is_protected_name(name)
-                    and not (Path(current) / name).is_symlink()
-                )
-                for name in filenames:
-                    file_path = Path(current) / name
-                    if _is_protected_file(file_path) or file_path.is_symlink():
-                        continue
-                    files.append(file_path)
-            files.sort(key=lambda item: item.relative_to(root).as_posix())
-        else:
-            raise ToolException("路径不存在")
-
-        matches: list[str] = []
-        truncated = False
-        for file_path in files:
-            try:
-                if file_path.stat().st_size > MAX_GREP_FILE_BYTES:
-                    continue
-                data = file_path.read_bytes()
-            except OSError:
-                continue
-            if b"\x00" in data:
-                continue
-            text = data.decode("utf-8-sig", errors="replace")
-            relative = file_path.relative_to(root).as_posix()
-            for number, line in enumerate(text.splitlines(), 1):
-                if not compiled.search(line):
-                    continue
-                if len(matches) >= MAX_GREP_MATCHES:
-                    truncated = True
-                    break
-                clipped = (
-                    line if len(line) <= MAX_GREP_LINE_CHARS
-                    else line[:MAX_GREP_LINE_CHARS] + "…"
-                )
-                matches.append(f"{relative}:{number}:{clipped}")
-            if truncated:
-                break
-
-        if not matches:
-            return "(no matches)"
-        output = "\n".join(matches)
-        if truncated:
-            output += f"\n… truncated (limited to {MAX_GREP_MATCHES} matches)"
-        return _limit_output(output)
+        try:
+            return _limit_output(_search.find_matches(root, target, pattern, regex, budget))
+        except _search.SearchError as exc:
+            raise ToolException(str(exc)) from exc
 
     @tool
     def shell(command: str) -> str:

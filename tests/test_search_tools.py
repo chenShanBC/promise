@@ -41,6 +41,15 @@ def test_glob_normalizes_windows_separators(tmp_path):
     assert _tools(tmp_path)["glob"].invoke({"pattern": "src\\*.py"}) == "src/app.py"
 
 
+def test_glob_keeps_case_sensitive_matching_for_literal_prefixes(tmp_path):
+    _write(tmp_path, "Src/App.py", "app\n")
+    glob = _tools(tmp_path)["glob"]
+
+    assert glob.invoke({"pattern": "Src/App.py"}) == "Src/App.py"
+    assert glob.invoke({"pattern": "src/*.py"}) == "(no files)"
+    assert glob.invoke({"pattern": "Src/app.py"}) == "(no files)"
+
+
 def test_glob_returns_no_files_marker(tmp_path):
     _write(tmp_path, "docs/readme.md", "readme\n")
 
@@ -96,7 +105,7 @@ def test_grep_rejects_invalid_regex_and_path_outside_workspace(tmp_path):
     tools = _tools(tmp_path)
 
     with pytest.raises(ToolException):
-        tools["grep"].invoke({"pattern": "["})
+        tools["grep"].invoke({"pattern": "[", "regex": True})
     with pytest.raises(ToolException):
         tools["grep"].invoke({"pattern": "pass", "path": ".."})
     with pytest.raises(ToolException):
@@ -132,3 +141,131 @@ def test_grep_returns_no_matches_marker(tmp_path):
     _write(tmp_path, "src/app.py", "pass\n")
 
     assert _tools(tmp_path)["grep"].invoke({"pattern": "missing"}) == "(no matches)"
+
+
+
+def test_grep_uses_literal_by_default_and_regex_only_when_requested(tmp_path):
+    _write(tmp_path, "src/app.py", "a.b\naxb\na+b\n")
+    grep = _tools(tmp_path)["grep"]
+
+    assert grep.invoke({"pattern": "a.b"}) == "src/app.py:1:a.b"
+    assert grep.invoke({"pattern": "a.b", "regex": True}) == (
+        "src/app.py:1:a.b\nsrc/app.py:2:axb\nsrc/app.py:3:a+b"
+    )
+
+
+def test_grep_stops_opening_files_after_entry_budget(tmp_path, monkeypatch):
+    from promise_pi import _search
+
+    for index in range(24):
+        _write(tmp_path, f"file_{index:03d}.txt", "unrelated\n")
+    monkeypatch.setattr(_search, "MAX_SCAN_ENTRIES", 4)
+    opened = []
+    real_open = type(tmp_path).open
+
+    def track_open(path, *args, **kwargs):
+        if path.parent == tmp_path:
+            opened.append(path.name)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "open", track_open)
+
+    result = _tools(tmp_path)["grep"].invoke({"pattern": "missing"})
+
+    assert len(opened) == 4
+    assert "search incomplete" in result and "entry budget" in result
+
+
+def test_grep_preserves_partial_hits_at_byte_budget(tmp_path, monkeypatch):
+    from promise_pi import _search
+
+    for index in range(4):
+        _write(tmp_path, f"file_{index}.txt", "match")
+    monkeypatch.setattr(_search, "MAX_SCAN_BYTES", 5)
+    opened = []
+    real_open = type(tmp_path).open
+
+    def track_open(path, *args, **kwargs):
+        if path.parent == tmp_path:
+            opened.append(path.name)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "open", track_open)
+
+    result = _tools(tmp_path)["grep"].invoke({"pattern": "match"})
+
+    assert len(opened) == 1
+    assert result.count(":1:match") == 1
+    assert "byte budget" in result
+
+
+def test_glob_starts_at_literal_prefix_and_skips_unrelated_subtrees(tmp_path, monkeypatch):
+    from promise_pi import _search
+
+    _write(tmp_path, "src/pkg/app.py", "x")
+    _write(tmp_path, "src/pkg/nested/util.py", "x")
+    _write(tmp_path, "src/vendor/other.py", "x")
+    _write(tmp_path, "unrelated/other.py", "x")
+    visited = []
+    real_scandir = _search.os.scandir
+
+    def track_scandir(path):
+        visited.append(path.relative_to(tmp_path).as_posix())
+        return real_scandir(path)
+
+    monkeypatch.setattr(_search.os, "scandir", track_scandir)
+    try:
+        result = _tools(tmp_path)["glob"].invoke({"pattern": "src/pkg/*.py"})
+    finally:
+        monkeypatch.setattr(_search.os, "scandir", real_scandir)
+
+    assert result == "src/pkg/app.py"
+    assert "src/pkg" in visited
+    assert set(visited) <= {".", "src", "src/pkg"}
+
+
+def test_glob_recursive_segments_and_entry_budget(tmp_path, monkeypatch):
+    from promise_pi import _search
+
+    _write(tmp_path, "src/pkg/app.py", "x")
+    glob = _tools(tmp_path)["glob"]
+    assert glob.invoke({"pattern": "**/**/pkg/**/**/a[p]p.py"}) == "src/pkg/app.py"
+    monkeypatch.setattr(_search, "MAX_SCAN_ENTRIES", 1)
+
+    result = glob.invoke({"pattern": "**/*.missing"})
+
+    assert "search incomplete" in result and "entry budget" in result
+
+
+@pytest.mark.parametrize(("tool_name", "pattern"), [("glob", "**/*.txt"), ("grep", "match")])
+def test_search_reports_elapsed_deadline(tmp_path, monkeypatch, tool_name, pattern):
+    from promise_pi import _search
+
+    _write(tmp_path, "match.txt", "match")
+    monkeypatch.setattr(_search, "MAX_SEARCH_SECONDS", 0)
+
+    result = _tools(tmp_path)[tool_name].invoke({"pattern": pattern})
+
+    assert "search incomplete" in result and "time budget" in result
+
+
+def test_grep_timeout_kills_and_reaps_regex_worker(tmp_path, monkeypatch):
+    from promise_pi import _search
+
+    _write(tmp_path, "match.txt", "match\n" + "x" * 80 + "\n")
+    processes = []
+    real_popen = _search.subprocess.Popen
+
+    def track_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(_search, "MAX_SEARCH_SECONDS", 1.5)
+    monkeypatch.setattr(_search.subprocess, "Popen", track_popen)
+
+    result = _tools(tmp_path)["grep"].invoke({"pattern": r"^match$|^(x+x+)+y$", "regex": True})
+
+    assert result.startswith("match.txt:1:match\n")
+    assert "time budget" in result
+    assert len(processes) == 1 and processes[0].poll() is not None
