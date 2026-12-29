@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import ToolException
 
 from promise_pi import cli
-from promise_pi.tools import create_tools
+from promise_pi.component_03_tools import create_tools
 
 
 @pytest.fixture
@@ -115,8 +115,8 @@ def test_cli_binds_the_selected_mode(monkeypatch, project, flags, status):
                 "name": "read", "args": {"path": str(outside)}, "id": "read-outside",
             }])
 
-    monkeypatch.setattr(cli, "ChatOpenAI", FakeModel)
-    monkeypatch.setattr(cli, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr("promise_pi.component_02_model.model.ChatOpenAI", FakeModel)
+    monkeypatch.setattr("promise_pi.config.load_dotenv", lambda *_: None)
     monkeypatch.setenv("LLM_API_KEY", "offline-test")
     monkeypatch.setenv("LLM_MODEL", "offline-test")
     monkeypatch.setattr("builtins.input", lambda _: "/exit")

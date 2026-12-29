@@ -1,0 +1,50 @@
+import pytest
+from langchain_core.tools import ToolException
+
+from promise_pi.component_03_tools import create_tools
+from promise_pi.component_03_tools.files import MAX_OUTPUT
+
+
+@pytest.fixture
+def tools(tmp_path):
+    return {tool.name: tool for tool in create_tools(tmp_path)}
+
+
+def test_write_creates_but_does_not_overwrite(tmp_path, tools):
+    target = tmp_path / "note.txt"
+    assert tools["write"].invoke({"path": target.name, "content": "original"}) == "Created note.txt"
+    with pytest.raises(FileExistsError):
+        tools["write"].invoke({"path": target.name, "content": "replacement"})
+    assert target.read_text(encoding="utf-8") == "original"
+
+
+def test_edit_replaces_one_match_and_reports_diff(tmp_path, tools):
+    target = tmp_path / "note.txt"
+    target.write_bytes(b"one\r\noriginal\r\n")
+
+    diff = tools["edit"].invoke({"path": target.name, "old_text": "original", "new_text": "changed\nline"})
+
+    assert "-original\n+changed\n+line" in diff
+    assert target.read_bytes() == b"one\r\nchanged\r\nline\r\n"
+
+
+@pytest.mark.parametrize("old_text", ["missing", "repeat"])
+def test_edit_rejects_zero_or_multiple_matches(tmp_path, tools, old_text):
+    target = tmp_path / "note.txt"
+    original = b"repeat\nrepeat\n"
+    target.write_bytes(original)
+
+    with pytest.raises(ToolException, match="恰好匹配一次"):
+        tools["edit"].invoke({"path": target.name, "old_text": old_text, "new_text": "changed"})
+    assert target.read_bytes() == original
+
+
+def test_read_truncates_output_but_keeps_both_ends(tmp_path, tools):
+    target = tmp_path / "long.txt"
+    target.write_text("start-" + "x" * MAX_OUTPUT + "-end", encoding="utf-8")
+
+    output = tools["read"].invoke({"path": target.name})
+
+    assert output.startswith("1: start-")
+    assert output.endswith("-end")
+    assert "output truncated" in output

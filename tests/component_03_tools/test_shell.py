@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.tools import ToolException
 
-from promise_pi import tools
+from promise_pi.component_03_tools import create_tools, shell as tools
 
 
 def _shell(workspace):
-    return next(tool for tool in tools.create_tools(workspace) if tool.name == "shell")
+    return next(tool for tool in create_tools(workspace) if tool.name == "shell")
 
 
 def test_shell_runs_bash_in_workspace(tmp_path):
@@ -90,7 +90,7 @@ def test_shell_does_not_inherit_secret_environment_variables(tmp_path, monkeypat
 def test_shell_timeout_with_running_bash_command(tmp_path):
     if tools._find_bash() is None:
         pytest.skip("Bash is not installed")
-    shell = next(tool for tool in tools.create_tools(tmp_path, command_timeout=1) if tool.name == "shell")
+    shell = next(tool for tool in create_tools(tmp_path, command_timeout=1) if tool.name == "shell")
     with pytest.raises(ToolException, match="命令超时（1 秒）"):
         # The short-lived child holds no captured output handles or test files.
         shell.invoke({"command": "sleep 2 >/dev/null 2>&1"})
@@ -102,6 +102,6 @@ def test_shell_reports_configured_timeout(tmp_path, monkeypatch):
         raise subprocess.TimeoutExpired(argv, timeout, output=b"incomplete output")
 
     monkeypatch.setattr(tools.subprocess, "run", expire)
-    shell = next(tool for tool in tools.create_tools(tmp_path, command_timeout=2) if tool.name == "shell")
+    shell = next(tool for tool in create_tools(tmp_path, command_timeout=2) if tool.name == "shell")
     with pytest.raises(ToolException, match="命令超时（2 秒）"):
         shell.invoke({"command": "echo fixture"})

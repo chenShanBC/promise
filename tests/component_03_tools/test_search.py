@@ -3,7 +3,7 @@
 import pytest
 from langchain_core.tools import ToolException
 
-from promise_pi.tools import create_tools
+from promise_pi.component_03_tools import create_tools
 
 
 def _write(root, rel: str, text: str) -> None:
@@ -32,7 +32,7 @@ def test_search_stays_in_workspace_and_redacts_results(tmp_path, mode):
 
 
 def test_linked_directory_is_skipped_even_in_literal_prefix(tmp_path, monkeypatch):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     _write(tmp_path, "linked/secret.txt", "hidden")
     monkeypatch.setattr(_search, "_is_link", lambda entry: entry.name == "linked")
@@ -180,7 +180,7 @@ def test_grep_uses_literal_by_default_and_regex_only_when_requested(tmp_path):
 
 
 def test_grep_stops_opening_files_after_entry_budget(tmp_path, monkeypatch):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     for index in range(24):
         _write(tmp_path, f"file_{index:03d}.txt", "unrelated\n")
@@ -202,7 +202,7 @@ def test_grep_stops_opening_files_after_entry_budget(tmp_path, monkeypatch):
 
 
 def test_grep_preserves_partial_hits_at_byte_budget(tmp_path, monkeypatch):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     for index in range(4):
         _write(tmp_path, f"file_{index}.txt", "match")
@@ -225,7 +225,7 @@ def test_grep_preserves_partial_hits_at_byte_budget(tmp_path, monkeypatch):
 
 
 def test_glob_starts_at_literal_prefix_and_skips_unrelated_subtrees(tmp_path, monkeypatch):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     _write(tmp_path, "src/pkg/app.py", "x")
     _write(tmp_path, "src/pkg/nested/util.py", "x")
@@ -250,7 +250,7 @@ def test_glob_starts_at_literal_prefix_and_skips_unrelated_subtrees(tmp_path, mo
 
 
 def test_glob_recursive_segments_and_entry_budget(tmp_path, monkeypatch):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     _write(tmp_path, "src/pkg/app.py", "x")
     glob = _tools(tmp_path)["glob"]
@@ -264,7 +264,7 @@ def test_glob_recursive_segments_and_entry_budget(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("tool_name", "pattern"), [("glob", "**/*.txt"), ("grep", "match")])
 def test_search_reports_elapsed_deadline(tmp_path, monkeypatch, tool_name, pattern):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     _write(tmp_path, "match.txt", "match")
     monkeypatch.setattr(_search, "MAX_SEARCH_SECONDS", 0)
@@ -275,7 +275,7 @@ def test_search_reports_elapsed_deadline(tmp_path, monkeypatch, tool_name, patte
 
 
 def test_grep_timeout_kills_and_reaps_regex_worker(tmp_path, monkeypatch):
-    from promise_pi import _search
+    from promise_pi.component_03_tools import search as _search
 
     _write(tmp_path, "match.txt", "match\n" + "x" * 80 + "\n")
     processes = []
