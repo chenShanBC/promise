@@ -43,7 +43,7 @@ from .lock import TaskLock
 from .state import PauseReason, TaskPhase, TaskStatus
 from .stagnation import ToolStep, check_stagnation
 
-_READ_ONLY_TOOLS = frozenset({"list_dir", "read"})
+_READ_ONLY_TOOLS = frozenset({"list_dir", "read", "glob", "grep"})
 _REPLY_FIELDS = (
     "content",
     "additional_kwargs",

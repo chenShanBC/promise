@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 
 from langchain_core.tools import BaseTool, ToolException, tool
 
+from . import _search
 from .redaction import SecretRedactor
 
 DEFAULT_COMMAND_TIMEOUT = 30
@@ -43,9 +44,9 @@ def create_tools(
     else:
         shell_name = "cmd.exe" if os.name == "nt" else "/bin/sh"
 
-    def file_path(path: str) -> Path:
+    def file_path(path: str, *, workspace_only: bool = False) -> Path:
         candidate = root / path
-        if permission_mode == "full":
+        if permission_mode == "full" and not workspace_only:
             return candidate.resolve()
 
         scope_path = candidate.relative_to(root) if candidate.is_relative_to(root) else candidate
@@ -128,6 +129,27 @@ def create_tools(
         _replace_file(target, original, updated.encode(encoding))
         return _limit_output(redact(diff)) if diff else f"Updated {redact(label)}"
 
+    @tool
+    def glob(pattern: str) -> str:
+        """Find workspace files matching a glob such as '**/*.py' with scan limits."""
+        try:
+            return _limit_output(redact(_search.find_paths(root, pattern, _search.ScanBudget())))
+        except _search.SearchError as exc:
+            raise ToolException(str(exc)) from exc
+
+    @tool
+    def grep(pattern: str, path: str = ".", regex: bool = False) -> str:
+        """Search the workspace for literal text by default. Set regex=True for a regular expression.
+
+        Returns matching path:line: text and marks a partial search when limits are reached.
+        """
+        budget = _search.ScanBudget()
+        target = file_path(path, workspace_only=True)
+        try:
+            return _limit_output(redact(_search.find_matches(root, target, pattern, regex, budget)))
+        except _search.SearchError as exc:
+            raise ToolException(str(exc)) from exc
+
     @tool(description=(
         f"Run a local project command in the workspace using {shell_name} syntax. "
         "Return the exit code and command output. The workspace is the starting directory. "
@@ -173,7 +195,7 @@ def create_tools(
             raise ToolException(report)
         return report
 
-    return [list_dir, read, write, edit, shell]
+    return [list_dir, glob, grep, read, write, edit, shell]
 
 
 def _find_bash() -> str | None:

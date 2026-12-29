@@ -50,11 +50,12 @@ def _system_prompt(workspace: Path, permission_mode: str) -> str:
     system_prompt = _project_prompt(workspace)
     if permission_mode == "workspace":
         system_prompt += (
-            "\n\n当前为 workspace 模式。只有 list_dir、read、write、edit 受工作区和受保护路径限制。"
+            "\n\n当前为 workspace 模式。list_dir、read、write、edit 受工作区和受保护路径限制。"
         )
     else:
-        system_prompt += "\n\n当前为 full 模式，用户完全信任 Agent。文件工具可按用户要求和当前系统用户权限访问工作区内外。"
+        system_prompt += "\n\n当前为 full 模式，用户完全信任 Agent。list_dir、read、write、edit 可按用户要求和当前系统用户权限访问工作区内外。"
     system_prompt += (
+        " 两种模式下均使用 glob 查找工作区文件，使用 grep 搜索工作区文本，搜索始终受工作区和受保护路径限制。"
         " shell 以工作区为起始目录，以当前系统用户权限执行，不受工作区或受保护路径限制。"
         " 仅为用户授权的任务运行命令。"
     )
@@ -338,7 +339,7 @@ def main() -> int:
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="目标项目目录（默认当前目录）")
     parser.add_argument(
         "--permission-mode", choices=PERMISSION_MODES, default=None,
-        help="仅限制 list_dir/read/write/edit：workspace 限于工作区，full 按当前用户权限访问。shell 两种模式均不受此范围限制（普通模式默认 workspace；--resume 必须显式指定）",
+        help="glob/grep 始终限于工作区。list_dir/read/write/edit：workspace 限于工作区，full 按当前用户权限访问。shell 两种模式均不受此范围限制（普通模式默认 workspace；--resume 必须显式指定）",
     )
     parser.add_argument(
         "--command-timeout", type=int, default=DEFAULT_COMMAND_TIMEOUT,
