@@ -12,23 +12,68 @@ def _write(root, rel: str, text: str) -> None:
     target.write_text(text, encoding="utf-8")
 
 
-def _tools(root) -> dict:
-    return {tool.name: tool for tool in create_tools(root)}
+def _tools(root, **options) -> dict:
+    return {tool.name: tool for tool in create_tools(root, **options)}
 
 
 @pytest.mark.parametrize("mode", ["workspace", "full"])
-def test_search_stays_in_workspace_and_redacts_results(tmp_path, mode):
+def test_default_search_skips_protected_paths_and_redacts_results(tmp_path, mode):
     _write(tmp_path, "private.py", "private")
     _write(tmp_path, ".env", "private")
     _write(tmp_path, ".git", "private")
-    tools = {t.name: t for t in create_tools(
-        tmp_path, permission_mode=mode, redact=lambda text: text.replace("private", "MASK")
-    )}
+    tools = _tools(tmp_path, permission_mode=mode, redact=lambda text: text.replace("private", "MASK"))
     assert tools["glob"].invoke({"pattern": "**/*"}) == "MASK.py"
     assert tools["grep"].invoke({"pattern": "private"}) == "MASK.py:1:MASK"
-    for path in ("..", ".env"):
-        with pytest.raises(ToolException):
-            tools["grep"].invoke({"pattern": "private", "path": path})
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_search_outside_workspace_requires_full_mode(tmp_path, absolute):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    _write(tmp_path, "other dir/src/app.py", "private")
+    other = tmp_path / "other dir"
+    path = str(other) if absolute else "../other dir"
+    pattern = path + "/**/*.py"
+    restricted = _tools(workspace)
+    with pytest.raises(ToolException):
+        restricted["glob"].invoke({"pattern": pattern})
+    with pytest.raises(ToolException):
+        restricted["grep"].invoke({"pattern": "private", "path": path})
+
+    tools = _tools(workspace, permission_mode="full", redact=lambda text: text.replace("private", "MASK"))
+    label = (other / "src/app.py").resolve().as_posix()
+    assert tools["glob"].invoke({"pattern": "**/*.py"}) == "(no files)"
+    assert tools["grep"].invoke({"pattern": "private"}) == "(no matches)"
+    assert tools["glob"].invoke({"pattern": pattern}) == label
+    assert tools["glob"].invoke({"pattern": label}) == label
+    assert tools["grep"].invoke({"pattern": "private", "path": path}) == f"{label}:1:MASK"
+    assert tools["grep"].invoke({"pattern": "^priv", "path": label, "regex": True}) == f"{label}:1:MASK"
+
+
+def test_absolute_glob_spends_entry_budget_only_in_target(tmp_path, monkeypatch):
+    from promise_pi.component_03_tools import search
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    _write(tmp_path, "shared/app.py", "pass")
+    target = tmp_path / "shared"
+    tools = _tools(workspace, permission_mode="full")
+    monkeypatch.setattr(search, "MAX_SCAN_ENTRIES", 1)
+    assert tools["glob"].invoke({"pattern": str(target / "*.py")}) == (target / "app.py").resolve().as_posix()
+    with pytest.raises(ToolException, match="通配符"):
+        tools["glob"].invoke({"pattern": "**/../*.py"})
+
+
+@pytest.mark.parametrize("path", [".env", ".git/config"])
+def test_full_search_can_target_protected_paths_explicitly(tmp_path, path):
+    _write(tmp_path, path, "fixture")
+    restricted = _tools(tmp_path)
+    assert restricted["glob"].invoke({"pattern": path}) == "(no files)"
+    with pytest.raises(ToolException):
+        restricted["grep"].invoke({"pattern": "fixture", "path": path})
+    tools = _tools(tmp_path, permission_mode="full")
+    assert tools["glob"].invoke({"pattern": path}) == path
+    assert tools["grep"].invoke({"pattern": "fixture", "path": path}) == f"{path}:1:fixture"
 
 
 def test_linked_directory_is_skipped_even_in_literal_prefix(tmp_path, monkeypatch):

@@ -1,4 +1,4 @@
-"""Bounded workspace scans and the isolated grep regex worker."""
+"""Bounded file scans and the isolated grep regex worker."""
 
 import fnmatch
 import json
@@ -148,30 +148,54 @@ def _notice(reason):
     return f"… truncated ({reason}; search incomplete)"
 
 
-def find_paths(root, pattern, budget):
+def path_label(root: Path, target: Path) -> str:
+    return target.relative_to(root).as_posix() if target.is_relative_to(root) else target.as_posix()
+
+
+def _has_wildcard(part):
+    return any(char in part for char in "*?[")
+
+
+def _glob_start(root, pattern, full):
     if len(pattern) > MAX_PATTERN_CHARS:
         raise SearchError("glob pattern 过长")
     normalized = pattern.replace("\\", "/").strip()
-    parts = tuple(part for part in normalized.split("/") if part not in ("", "."))
+    path = Path(normalized)
+    if not full and path.anchor:
+        raise SearchError("pattern 必须是工作区内的相对路径")
+    parts = path.parts[1:] if path.anchor else path.parts
     if not parts:
         raise SearchError("pattern 不能为空")
-    if normalized.startswith("/") or any(Path(part).drive for part in parts):
-        raise SearchError("pattern 必须是工作区内的相对路径")
-    if ".." in parts:
+    if (path.drive and not path.is_absolute()) or any(Path(part).drive for part in parts):
+        raise SearchError("请使用完整的绝对路径或相对路径")
+    if not full and ".." in parts:
         raise SearchError("pattern 不能包含 ..")
     if len(parts) > MAX_GLOB_SEGMENTS:
         raise SearchError("glob pattern 过长")
 
+    if not path.anchor and ".." not in parts:
+        return root, parts
+
+    # Resolve only the explicit directory prefix. Scanning drive ancestors would
+    # consume the entry budget before reaching the requested directory.
+    split = next((i for i, part in enumerate(parts) if _has_wildcard(part)), len(parts) - 1)
+    if ".." in parts[split:]:
+        raise SearchError(".. 只能用在文件名或通配符之前")
+    directory = (root / path.anchor).joinpath(*parts[:split]).resolve()
+    return directory, parts[split:]
+
+
+def find_paths(root, pattern, budget, *, full=False):
+    directory, parts = _glob_start(root, pattern, full)
     results = []
     reason = None
     try:
-        directory = root
         remaining = ()
         for index, part in enumerate(parts):
-            if any(char in part for char in "*?["):
+            if _has_wildcard(part):
                 remaining = parts[index:]
                 break
-            if _protected_name(part):
+            if not full and _protected_name(part):
                 break
             entry = _literal_entry(directory, part, budget)
             if entry is None:
@@ -179,9 +203,9 @@ def find_paths(root, pattern, budget):
             candidate, is_directory = entry
             if index == len(parts) - 1:
                 if not is_directory:
-                    results.append(candidate.relative_to(root).as_posix())
+                    results.append(path_label(root, candidate))
                 break
-            if _ignored_directory(part) or not is_directory:
+            if not is_directory or (not full and _ignored_directory(part)):
                 break
             directory = candidate
 
@@ -189,7 +213,7 @@ def find_paths(root, pattern, budget):
             for file_path in _walk_files(directory, budget, remaining):
                 if len(results) >= MAX_GLOB_RESULTS:
                     raise ScanLimit(f"limited to {MAX_GLOB_RESULTS} files")
-                results.append(file_path.relative_to(root).as_posix())
+                results.append(path_label(root, file_path))
         budget.remaining_time()
     except ScanLimit as exc:
         reason = str(exc)
@@ -241,7 +265,7 @@ def _grep_matches(root, target, matches_line, budget):
         text = _read_candidate(file_path, budget)
         if text is None:
             continue
-        relative = file_path.relative_to(root).as_posix()
+        label = path_label(root, file_path)
         for number, line in enumerate(text.splitlines(), 1):
             budget.remaining_time()
             if not matches_line(line):
@@ -250,7 +274,7 @@ def _grep_matches(root, target, matches_line, budget):
                 raise ScanLimit(f"limited to {MAX_GREP_MATCHES} matches")
             n_matches += 1
             clipped = line[:MAX_GREP_LINE_CHARS] + "…" if len(line) > MAX_GREP_LINE_CHARS else line
-            yield relative, number, clipped
+            yield label, number, clipped
     budget.remaining_time()
 
 

@@ -57,12 +57,15 @@ def system_prompt(workspace: Path, permission_mode: str) -> str:
     system_prompt = _project_prompt(workspace)
     if permission_mode == "workspace":
         system_prompt += (
-            "\n\n当前为 workspace 模式。list_dir、read、write、edit 受工作区和受保护路径限制。"
+            "\n\n当前为 workspace 模式。list_dir、read、write、edit、glob、grep 受工作区和受保护路径限制。"
         )
     else:
-        system_prompt += "\n\n当前为 full 模式，用户完全信任 Agent。list_dir、read、write、edit 可按用户要求和当前系统用户权限访问工作区内外。"
+        system_prompt += (
+            "\n\n当前为 full 模式，用户完全信任 Agent。list_dir、read、write、edit、glob、grep 可按用户要求和当前系统用户权限访问工作区内外。"
+            " glob 的 pattern 和 grep 的 path 都可使用绝对路径或 ../ 前缀。"
+        )
     system_prompt += (
-        " 两种模式下均使用 glob 查找工作区文件，使用 grep 搜索工作区文本，搜索始终受工作区和受保护路径限制。"
+        " 使用 glob 查找文件，使用 grep 搜索文本。两者默认从工作区开始搜索，递归扫描时跳过 .git、.env 等路径。"
         " shell 以工作区为起始目录，以当前系统用户权限执行，不受工作区或受保护路径限制。"
         " 仅为用户授权的任务运行命令。"
     )

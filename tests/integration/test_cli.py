@@ -137,6 +137,8 @@ def test_help_command_prints_guide_without_model_call(invoke, monkeypatch, tmp_p
     assert out.count("内置命令") == 1
     assert "/help" in out and "/exit" in out and "Ctrl+C" in out
     assert all(mode in out for mode in PERMISSION_MODES)
+    assert "glob、grep 限于工作区" in out
+    assert "glob、grep 可按当前系统用户权限访问工作区外" in out
     assert f"工作区      {tmp_path.resolve()}" in out
     assert "权限模式    workspace" in out and "命令超时    30 秒" in out
     assert "回答:" not in out and "[model]" not in out and "\x1b" not in out

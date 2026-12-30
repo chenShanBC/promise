@@ -16,9 +16,9 @@ MAX_EDIT_BYTES = 1_000_000
 
 
 def file_tools(root: Path, permission_mode: str, redact):
-    def file_path(path: str, *, workspace_only: bool = False) -> Path:
+    def file_path(path: str) -> Path:
         candidate = root / path
-        if permission_mode == "full" and not workspace_only:
+        if permission_mode == "full":
             return candidate.resolve()
 
         scope_path = candidate.relative_to(root) if candidate.is_relative_to(root) else candidate
@@ -37,9 +37,6 @@ def file_tools(root: Path, permission_mode: str, redact):
         if _is_protected(resolved.relative_to(root)):
             raise ToolException("该路径不对文件工具开放")
         return resolved
-
-    def path_label(target: Path) -> str:
-        return target.relative_to(root).as_posix() if target.is_relative_to(root) else target.as_posix()
 
     @tool(response_format="content_and_artifact")
     def list_dir(path: str = ".") -> tuple[str, dict]:
@@ -72,7 +69,7 @@ def file_tools(root: Path, permission_mode: str, redact):
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as stream:
             stream.write(content.encode("utf-8"))
-        return redact(f"Created {path_label(target)}"), {"lines_written": len(content.splitlines())}
+        return redact(f"Created {search.path_label(root, target)}"), {"lines_written": len(content.splitlines())}
 
     @tool(response_format="content_and_artifact")
     def edit(path: str, old_text: str, new_text: str) -> tuple[str, dict]:
@@ -95,7 +92,7 @@ def file_tools(root: Path, permission_mode: str, redact):
         if first == -1 or content.find(old_text, first + 1) != -1:
             raise ToolException("old_text 必须在文件中恰好匹配一次")
         updated = content[:first] + new_text + content[first + len(old_text):]
-        label = path_label(target)
+        label = search.path_label(root, target)
         before, after = content.splitlines(), updated.splitlines()
         changes = list(unified_diff(before, after, f"a/{label}", f"b/{label}", lineterm=""))
         stats = {
@@ -116,22 +113,25 @@ def file_tools(root: Path, permission_mode: str, redact):
 
     @tool(response_format="content_and_artifact")
     def glob(pattern: str) -> tuple[str, dict]:
-        """Find workspace files matching a glob such as '**/*.py' with scan limits."""
+        """Find files matching e.g. '**/*.py' from the workspace. Full mode also accepts
+        absolute patterns and parent directories before the first wildcard.
+        """
         try:
             budget = search.ScanBudget()
-            text = search.find_paths(root, pattern, budget)
+            text = search.find_paths(root, pattern, budget, full=permission_mode == "full")
             return _bounded(redact(text), {"file_count": budget.result_count, "incomplete": budget.incomplete})
         except search.SearchError as exc:
             raise ToolException(str(exc)) from exc
 
     @tool(response_format="content_and_artifact")
     def grep(pattern: str, path: str = ".", regex: bool = False) -> tuple[str, dict]:
-        """Search the workspace for literal text by default. Set regex=True for a regular expression.
+        """Search a file or directory for literal text, or set regex=True for a regular expression.
+        Defaults to the workspace. Full mode accepts paths outside it.
 
         Returns matching path:line: text and marks a partial search when limits are reached.
         """
         budget = search.ScanBudget()
-        target = file_path(path, workspace_only=True)
+        target = file_path(path)
         try:
             text = search.find_matches(root, target, pattern, regex, budget)
             return _bounded(redact(text), {"match_count": budget.result_count, "incomplete": budget.incomplete})

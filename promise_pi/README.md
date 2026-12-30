@@ -28,7 +28,7 @@ python -m promise_pi --cwd D:\work\example "运行单元测试，修复失败项
 | 参数 | 默认与用途 |
 | --- | --- |
 | `--cwd` | 当前目录。工具从这里工作，项目说明也从这里向上查找到 Git 根目录 |
-| `--permission-mode` | 默认 `workspace`。`full` 允许 list_dir、read、write、edit 访问工作区外。glob 和 grep 始终限于工作区 |
+| `--permission-mode` | 默认 `workspace`。`full` 允许 list_dir、read、write、edit、glob、grep 按当前系统用户权限访问工作区外 |
 | `--command-timeout` | 单次 shell 命令 30 秒，必须为正整数 |
 | `-v`、`--verbose` | 显示任务 ID、Step、模型耗时与工具调用 ID |
 | `task` | 可选的首条任务。完成后继续等待输入 |
