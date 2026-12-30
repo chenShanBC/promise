@@ -1,7 +1,7 @@
 import pytest
 
 from promise_pi.component_01_agent_loop import AgentLoop
-from promise_pi.messages import (
+from promise_pi.core.messages import (
     AssistantMessage, ModelRequest, ModelResponse, ToolCall, ToolRequest,
     ToolResult, TurnCompleted, UserInput, UserMessage,
 )

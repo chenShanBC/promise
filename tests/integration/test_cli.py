@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
-from promise_pi import cli
+from promise_pi.utils import cli
 from promise_pi.config import system_prompt
 
 

@@ -4,10 +4,10 @@ import sys
 
 from langsmith import tracing_context
 
-from .config import model_settings, parse_args, system_prompt
-from .messages import ModelRequest, ToolRequest, ToolResult, UserInput
+from ..config import model_settings, parse_args, system_prompt
+from ..core.bootstrap import bootstrap
+from ..core.messages import ModelRequest, ToolRequest, ToolResult, UserInput
 from .redaction import SecretRedactor
-from .runtime import assemble
 
 
 def _progress(message):
@@ -24,7 +24,7 @@ def main() -> int:
     redact = SecretRedactor()
     try:
         prompt = system_prompt(args.cwd, args.permission_mode)
-        runtime = assemble(args, prompt, model_settings(), redact)
+        runtime = bootstrap(args, prompt, model_settings(), redact)
     except (OSError, ValueError, TypeError) as exc:
         print(f"初始化失败（{type(exc).__name__}）", file=sys.stderr)
         return 2

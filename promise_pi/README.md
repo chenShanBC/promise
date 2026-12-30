@@ -1,6 +1,6 @@
-# Promise Coding Agent V0.1 · Baseline
+# Promise Coding Agent V0.1.1 · Baseline
 
-在一个 CLI 会话内连续完成检索、编辑和验证。先读 [Loop](component_01_agent_loop/loop.py)，沿着一次工具调用理解三个组件的分工。
+在一个 CLI 会话内连续完成检索、编辑和验证。先读 [Component 00 · Core](core/README.md)，再沿着一次工具调用看 Loop、模型和工具如何协作。
 
 ## 启动
 
@@ -34,8 +34,8 @@ python -m promise_pi --cwd D:\work\example "运行单元测试，修复失败项
 
 ## 沿着一条请求阅读源码
 
-1. [CLI](cli.py) 读取输入，[配置](config.py) 提供权限、模型环境和项目说明。
-2. [Runtime](runtime.py) 组装组件并投递 [公共消息](messages.py)。只有模型可见的 Item 进入历史。
+1. [CLI](utils/cli.py) 读取输入，[脱敏模块](utils/redaction.py) 遮盖敏感信息，[配置](config.py) 提供权限、模型环境和项目说明。
+2. [Bootstrap](core/bootstrap.py) 创建组件，在 [注册表](core/registry.py) 中绑定请求类型和处理器。[Runtime](core/runtime.py) 驱动 Loop，通过注册表投递 [公共消息](core/messages.py)。只有模型可见的 Item 进入历史。
 3. [Component 01 · Agent Loop](component_01_agent_loop/README.md) 创建 Turn。每次请求模型推进一个 Step。模型直答时结束本次任务。
 4. [Component 02 · 模型接入](component_02_model/README.md) 转换消息并返回正文及工具调用。SDK 请求超时 60 秒，关闭自动重试。
 5. [Component 03 · 工具层](component_03_tools/README.md) 执行调用并返回带 ID 的结果。Loop 收齐整批回执后继续请求模型。
@@ -49,6 +49,8 @@ python -m promise_pi --cwd D:\work\example "运行单元测试，修复失败项
 会话历史只存在内存中。没有自动压缩、停滞检测、数据库、租约、断点恢复或后台任务。模型请求失败时提示错误，等待下一条输入。工具执行失败会回传给模型，供它决定下一步。
 
 ## 验收
+
+[第四组件示例](../tests/integration/test_component_integration.py) 展示如何让新的请求经过 Runtime 并取回响应。
 
 先在临时目录创建一个带 unittest 的计算器，再要求定位 add 的定义、运行测试、修复并复测。检查文件差异和实际退出码。随后追问刚才改了什么，检查跨 Turn 历史。用九轮测试验证第八批工具执行后仍能请求模型，用 SIGINT 测试验证中断后没有新派发。
 

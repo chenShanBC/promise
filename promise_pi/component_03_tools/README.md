@@ -6,7 +6,7 @@
 
 ## 2. 组件边界
 
-工具层管理注册表和执行边界。失败后把结果交回 Loop，由下一次模型响应决定如何处理。
+[ComponentRegistry](../core/registry.py) 根据 `ToolRequest` 找到 `ToolRegistry.handle`，后者按工具名称选择具体实现并检查执行边界。失败后把结果交回 Loop，由下一次模型响应决定如何处理。
 
 ## 3. 核心对象
 

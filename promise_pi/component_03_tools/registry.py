@@ -4,8 +4,8 @@ from pathlib import Path
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from ..messages import ToolRequest, ToolResult
-from ..redaction import SecretRedactor
+from ..core.messages import ToolRequest, ToolResult
+from ..utils.redaction import SecretRedactor
 from .files import file_tools, _limit_output
 from .shell import shell_tool
 

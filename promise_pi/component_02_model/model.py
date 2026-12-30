@@ -3,7 +3,7 @@
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage as System, ToolMessage
 from langchain_openai import ChatOpenAI
 
-from ..messages import (
+from ..core.messages import (
     AssistantMessage, Item, ModelRequest, ModelResponse, SystemMessage, ToolCall, UserMessage,
 )
 

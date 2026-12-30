@@ -22,7 +22,7 @@
 
 ## 6. 与其他组件的交互
 
-Runtime 在启动时提供工具说明。返回的 ToolCall 只带 ID、工具名和参数。Loop 负责检查整批的配对条件。
+[Bootstrap](../core/bootstrap.py) 在启动时把工具说明交给 ModelAdapter，并将 `ModelRequest` 绑定到 `model.handle`。返回的 ToolCall 只带 ID、工具名和参数。Loop 负责检查整批的配对条件。
 
 ## 7. 核心不变量
 

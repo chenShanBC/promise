@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from ..messages import (
+from ..core.messages import (
     AssistantMessage, ModelRequest, ModelResponse, SystemMessage, ToolRequest,
     ToolResult, TurnCompleted, UserInput, UserMessage,
 )

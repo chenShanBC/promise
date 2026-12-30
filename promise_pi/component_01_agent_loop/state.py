@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from ..messages import Item, ToolCall, ToolResult
+from ..core.messages import Item, ToolCall, ToolResult
 
 
 @dataclass

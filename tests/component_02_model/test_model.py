@@ -4,8 +4,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from promise_pi.component_02_model import ModelAdapter
-from promise_pi.messages import ModelRequest, ToolCall, UserMessage
-from promise_pi.redaction import SecretRedactor
+from promise_pi.core.messages import ModelRequest, ToolCall, UserMessage
+from promise_pi.utils.redaction import SecretRedactor
 
 
 @pytest.fixture

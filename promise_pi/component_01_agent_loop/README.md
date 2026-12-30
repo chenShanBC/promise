@@ -22,7 +22,7 @@
 
 ## 6. 与其他组件的交互
 
-假设模型让 glob(c1) 和 grep(c2) 查找代码。收到 c1 后，Loop 只发出 c2。c2 完成后，下一次模型请求才能看见两项结果。Runtime 转交消息，Tools 执行请求。
+假设模型让 glob(c1) 和 grep(c2) 查找代码。收到 c1 后，Loop 只发出 c2。c2 完成后，下一次模型请求才能看见两项结果。[Runtime](../core/runtime.py) 通过 ComponentRegistry 投递请求，Tools 执行工具。Loop 只依赖 [消息契约](../core/messages.py)，可以用固定的响应直接测试。
 
 ## 7. 核心不变量
 

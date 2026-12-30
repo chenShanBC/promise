@@ -1,4 +1,4 @@
-from promise_pi.redaction import REDACTED, SecretRedactor
+from promise_pi.utils.redaction import REDACTED, SecretRedactor
 from promise_pi.component_03_tools import create_tools
 
 

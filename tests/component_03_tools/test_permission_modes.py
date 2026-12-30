@@ -7,7 +7,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import ToolException
 
-from promise_pi import cli
+from promise_pi.utils import cli
 from promise_pi.component_03_tools import create_tools
 
 
