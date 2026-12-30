@@ -16,7 +16,8 @@ SYSTEM_PROMPT = """你是 Coding Agent，按照用户请求和本次会话的文
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Promise V0.1.1 • 单进程内存会话")
+    parser = argparse.ArgumentParser(description="Promise V0.1.2 • 单进程内存会话")
+    parser.add_argument("-v", "--verbose", action="store_true", help="显示任务 ID、模型步骤及工具调用 ID")
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="目标项目目录")
     parser.add_argument("--permission-mode", choices=PERMISSION_MODES, default="workspace",
                         help="文件访问权限，默认 workspace。shell 始终以当前用户权限运行")

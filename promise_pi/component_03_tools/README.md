@@ -14,7 +14,11 @@
 
 ## 4. 对外消息契约
 
-`definitions()` 提供工具描述数据。`handle(ToolRequest)` 返回含调用 ID、名称、状态和输出的 ToolResult。
+`definitions()` 提供工具描述数据。`handle(ToolRequest)` 返回含调用 ID、名称、状态、输出及可选统计的 ToolResult。
+
+直接调用 `tool.invoke(args)` 仍返回文本。注册表以 ToolCall 调用时，同时获得文本和独立的 artifact。文件工具在实际读写位置统计行数，搜索在追加截断提示前记录命中数量。Shell 记录退出码、超时及可识别的测试计数。Runtime 将统计投影到客户端事件后，在送回 Loop 前移除 metadata，模型只看到原有文本回执。
+
+`incomplete` 表示扫描或条目数量达到上限，`truncated` 表示输出或展示预览被裁剪。两种状态可以同时存在。
 
 ## 5. 内部执行流程
 

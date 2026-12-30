@@ -1,3 +1,3 @@
-from .utils.cli import main
+from .clients.cli.app import main
 
 raise SystemExit(main())

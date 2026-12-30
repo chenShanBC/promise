@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
-from promise_pi.utils import cli
+from promise_pi.clients.cli import app as cli
 from promise_pi.config import system_prompt
 
 
@@ -41,7 +41,24 @@ def test_failure_then_repair_and_retest(invoke, tmp_path, capsys):
     assert "AssertionError" in receipts[0].content
     assert "Exit code: 0" in receipts[-1].content
     assert source.read_text() == "assert 1 == 1"
-    assert "[model] Step 4" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[model]" not in out and "模型 4 次" in out and "工具失败 1 次" in out
+    assert "Shell  python calc.py" in out and "exit 1" in out and "exit 0" in out
+    assert "Edit   calc.py" in out and "+1 -1" in out and "+assert 1 == 1" in out
+    assert out.count("回答: ok") == 1 and "\x1b" not in out
+
+
+def test_verbose_only_prints_safe_details(invoke, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path), "-v", "test"])
+    invoke.side_effect = [
+        AIMessage(content="", tool_calls=[dict(id="x1", name="write",
+                                               args={"path": "x", "content": "private-body"})]),
+        AIMessage(content="done\x1b[2J"),
+    ]
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    assert "[model] Step 2" in out and "[tool] x1" in out
+    assert "private-body" not in out and "\x1b" not in out
 
 
 def test_redacts_history_prompt_and_answer(invoke, tmp_path, monkeypatch, capsys):

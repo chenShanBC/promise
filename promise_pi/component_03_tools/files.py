@@ -41,36 +41,41 @@ def file_tools(root: Path, permission_mode: str, redact):
     def path_label(target: Path) -> str:
         return target.relative_to(root).as_posix() if target.is_relative_to(root) else target.as_posix()
 
-    @tool
-    def list_dir(path: str = ".") -> str:
+    @tool(response_format="content_and_artifact")
+    def list_dir(path: str = ".") -> tuple[str, dict]:
         """List up to 200 entries in a directory."""
         items = list(islice(file_path(path).iterdir(), 201))
         names = [item.name + ("/" if item.is_dir() else "") for item in sorted(items[:200])]
         if len(items) > 200:
             names.append("…")
-        return redact("\n".join(names)) or "(empty directory)"
+        return redact("\n".join(names)) or "(empty directory)", {
+            "entry_count": min(200, len(items)), "incomplete": len(items) > 200,
+        }
 
-    @tool
-    def read(path: str, start_line: int = 1, line_count: int = 120) -> str:
+    @tool(response_format="content_and_artifact")
+    def read(path: str, start_line: int = 1, line_count: int = 120) -> tuple[str, dict]:
         """Read UTF-8 text with line numbers. Use a 1-based start line and 1–200 lines."""
         if start_line < 1 or not 1 <= line_count <= 200:
             raise ToolException("start_line 必须至少为 1，line_count 必须在 1 到 200 之间")
         with file_path(path).open(encoding="utf-8-sig") as stream:
-            lines = islice(stream, start_line - 1, start_line - 1 + line_count)
+            lines = list(islice(stream, start_line - 1, start_line - 1 + line_count))
             selected = "".join(f"{number}: {line}" for number, line in enumerate(lines, start_line))
-        return _limit_output(redact(selected)) or "(no lines in the requested range)"
+        stats = {"lines_read": len(lines)}
+        if lines:
+            stats.update(start_line=start_line, end_line=start_line + len(lines) - 1)
+        return _bounded(redact(selected) or "(no lines in the requested range)", stats)
 
-    @tool
-    def write(path: str, content: str) -> str:
+    @tool(response_format="content_and_artifact")
+    def write(path: str, content: str) -> tuple[str, dict]:
         """Create a new UTF-8 text file. Use edit to change an existing file."""
         target = file_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as stream:
             stream.write(content.encode("utf-8"))
-        return redact(f"Created {path_label(target)}")
+        return redact(f"Created {path_label(target)}"), {"lines_written": len(content.splitlines())}
 
-    @tool
-    def edit(path: str, old_text: str, new_text: str) -> str:
+    @tool(response_format="content_and_artifact")
+    def edit(path: str, old_text: str, new_text: str) -> tuple[str, dict]:
         """Replace one unique exact text match in an existing UTF-8 file and return a diff."""
         if not old_text or old_text == new_text:
             raise ToolException("old_text 必须非空且与 new_text 不同")
@@ -91,26 +96,36 @@ def file_tools(root: Path, permission_mode: str, redact):
             raise ToolException("old_text 必须在文件中恰好匹配一次")
         updated = content[:first] + new_text + content[first + len(old_text):]
         label = path_label(target)
-        diff = "\n".join(
-            unified_diff(
-                redact(content).splitlines(), redact(updated).splitlines(),
-                f"a/{label}", f"b/{label}", lineterm="",
-            )
-        )
+        before, after = content.splitlines(), updated.splitlines()
+        changes = list(unified_diff(before, after, f"a/{label}", f"b/{label}", lineterm=""))
+        stats = {
+            "added_lines": sum(line.startswith("+") for line in changes[2:]),
+            "removed_lines": sum(line.startswith("-") for line in changes[2:]),
+        }
+        # 先对完整文件脱敏，避免在截取 Diff 时切开跨行密钥。
+        safe_before, safe_after = redact(content), redact(updated)
+        if safe_before != content or safe_after != updated:
+            changes = list(unified_diff(safe_before.splitlines(), safe_after.splitlines(),
+                                        f"a/{label}", f"b/{label}", lineterm=""))
+        diff = redact("\n".join(changes))
+        if not _is_protected(target) and target.suffix.lower() not in {".pem", ".key", ".p12"}:
+            stats["diff_preview"] = "\n".join(changes[2:])
         encoding = "utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"
         _replace_file(target, original, updated.encode(encoding))
-        return _limit_output(redact(diff)) if diff else f"Updated {redact(label)}"
+        return _bounded(diff or f"Updated {redact(label)}", stats)
 
-    @tool
-    def glob(pattern: str) -> str:
+    @tool(response_format="content_and_artifact")
+    def glob(pattern: str) -> tuple[str, dict]:
         """Find workspace files matching a glob such as '**/*.py' with scan limits."""
         try:
-            return _limit_output(redact(search.find_paths(root, pattern, search.ScanBudget())))
+            budget = search.ScanBudget()
+            text = search.find_paths(root, pattern, budget)
+            return _bounded(redact(text), {"file_count": budget.result_count, "incomplete": budget.incomplete})
         except search.SearchError as exc:
             raise ToolException(str(exc)) from exc
 
-    @tool
-    def grep(pattern: str, path: str = ".", regex: bool = False) -> str:
+    @tool(response_format="content_and_artifact")
+    def grep(pattern: str, path: str = ".", regex: bool = False) -> tuple[str, dict]:
         """Search the workspace for literal text by default. Set regex=True for a regular expression.
 
         Returns matching path:line: text and marks a partial search when limits are reached.
@@ -118,7 +133,8 @@ def file_tools(root: Path, permission_mode: str, redact):
         budget = search.ScanBudget()
         target = file_path(path, workspace_only=True)
         try:
-            return _limit_output(redact(search.find_matches(root, target, pattern, regex, budget)))
+            text = search.find_matches(root, target, pattern, regex, budget)
+            return _bounded(redact(text), {"match_count": budget.result_count, "incomplete": budget.incomplete})
         except search.SearchError as exc:
             raise ToolException(str(exc)) from exc
 
@@ -146,6 +162,10 @@ def _replace_file(target: Path, original: bytes, updated: bytes) -> None:
             os.replace(temp, target)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def _bounded(text: str, stats: dict) -> tuple[str, dict]:
+    return _limit_output(text), {**stats, "truncated": len(text) > MAX_OUTPUT}
 
 
 def _limit_output(text: str) -> str:

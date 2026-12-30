@@ -2,6 +2,7 @@
 
 import locale
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +12,12 @@ from langchain_core.tools import ToolException, tool
 from .files import _limit_output
 
 
+class ShellFailure(ToolException):
+    def __init__(self, message, **stats):
+        super().__init__(message)
+        self.stats = stats
+
+
 def shell_tool(root: Path, command_timeout: int, redact):
     bash = _find_bash()
     if bash:
@@ -18,12 +25,12 @@ def shell_tool(root: Path, command_timeout: int, redact):
     else:
         shell_name = "cmd.exe" if os.name == "nt" else "/bin/sh"
 
-    @tool(description=(
+    @tool(response_format="content_and_artifact", description=(
         f"Run a local project command in the workspace using {shell_name} syntax. "
         "Return the exit code and command output. The workspace is the starting directory. "
         "Commands execute with the current user’s filesystem permissions."
     ))
-    def shell(command: str) -> str:
+    def shell(command: str) -> tuple[str, dict]:
         if not command.strip():
             raise ToolException("命令不能为空")
 
@@ -51,7 +58,7 @@ def shell_tool(root: Path, command_timeout: int, redact):
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=command_timeout,
             )
         except subprocess.TimeoutExpired:
-            raise ToolException(f"命令超时（{command_timeout} 秒）") from None
+            raise ShellFailure(f"命令超时（{command_timeout} 秒）", timed_out=True) from None
         except OSError as exc:
             raise ToolException(f"无法启动 {shell_name}：{exc}") from exc
         try:
@@ -59,9 +66,17 @@ def shell_tool(root: Path, command_timeout: int, redact):
         except UnicodeDecodeError:
             output = result.stdout.decode(locale.getpreferredencoding(False), errors="replace")
         report = f"Exit code: {result.returncode}\n{_limit_output(redact(output).strip())}"
+        stats = {"exit_code": result.returncode, "timed_out": False}
+        # 只抽取常见测试计数与固定错误类别，不将子进程日志传给客户端。
+        for count, kind in re.findall(r"\b(\d{1,7}) (passed|failed|skipped)\b", output[-1000:]):
+            stats[kind] = int(count)
         if result.returncode:
-            raise ToolException(report)
-        return report
+            for error in ("AssertionError", "SyntaxError", "ModuleNotFoundError", "FileNotFoundError"):
+                if error in output:
+                    stats["error_kind"] = error
+                    break
+            raise ShellFailure(report, **stats)
+        return report, stats
 
     return shell
 

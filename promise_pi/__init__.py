@@ -1,1 +1,1 @@
-"""Promise Coding Agent V0.1.1 — Baseline."""
+"""Promise Coding Agent V0.1.2 — Baseline."""

@@ -6,7 +6,7 @@
 
 ## 2. 组件边界
 
-[Bootstrap](bootstrap.py) 了解具体实现。[Runtime](runtime.py) 只驱动生成器和投递消息。Loop 负责决定何时发出请求。业务组件可以直接导入公共消息，无需导入 Bootstrap、模型 SDK 或其他组件。
+[Bootstrap](bootstrap.py) 了解具体实现。[Runtime](runtime.py) 驱动生成器、投递消息并通知客户端。Loop 负责决定何时发出请求。业务组件可以直接导入公共消息，无需导入 Bootstrap、模型 SDK 或其他组件。
 
 ## 3. 核心对象
 
@@ -15,6 +15,7 @@
 | [component.py](component.py) | `Component[Request, Response]` 通过 Protocol 描述 `handle` 的参数和返回类型。实现方无需继承基类 |
 | [registry.py](registry.py) | `register` 将请求类绑定到可调用对象。一个实例的不同方法可以处理不同请求 |
 | [bootstrap.py](bootstrap.py) | `bootstrap` 创建真实组件。`assemble` 接收已构造的组件并注册，也能传入测试替身 |
+| [events.py](events.py) | 每次任务独立编号、计时并生成事件，[event_data.py](event_data.py) 筛选可展示字段 |
 | [runtime.py](runtime.py) | `Runtime.run` 持续将处理器返回值送回当前 Turn |
 
 ## 4. 对外消息契约
@@ -30,7 +31,7 @@
 
 ## 6. 与其他组件的交互
 
-模型要求搜索代码时，Core 按 `ToolRequest` 查到 `ToolRegistry.handle`，工具层再按 `grep` 找到搜索工具。Runtime 将请求和响应交给进度回调，CLI 仅展示步骤、工具名和状态。回调可以收到完整消息，接入新的展示端时要避免打印原始消息。
+模型要求搜索代码时，Core 按 `ToolRequest` 查到 `ToolRegistry.handle`，工具层再按 `grep` 找到搜索工具。Runtime 通过可选的 `on_event` 回调向[客户端](../clients/README.md)发送进度事件。原有第二个参数 `report` 为兼容保留，能看到内部请求、模型历史和回执，仅用于受信任的内部调试。
 
 ## 7. 核心不变量
 
@@ -53,7 +54,7 @@ assert result.answer == "5"
 
 ## 9. 当前范围
 
-V0.1.1 支持启动时装配和进程内同步路由。保留 01～09 的原编号。事件订阅、动态插件、跨进程投递、多 Agent 和生命周期管理留待后续需求。
+V0.1.2 支持启动时装配、进程内同步路由和单客户端同步事件通知。保留 01～09 的原编号。多订阅者、动态插件、跨进程投递、多 Agent 和生命周期管理留待后续需求。
 
 ## 10. 测试与验证
 

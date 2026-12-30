@@ -46,14 +46,26 @@ class ToolRegistry:
         return [convert_to_openai_tool(tool) for tool in self._tools.values()]
 
     def handle(self, request: ToolRequest) -> ToolResult:
-        from .files import _limit_output
+        from .files import MAX_OUTPUT, _limit_output
+        from .shell import ShellFailure
 
         call = request.call
         try:
-            output = self._tools[call.name].invoke(call.args)
+            tool = self._tools[call.name]
+            # 通过 ToolCall 取出内容和 artifact。直接 invoke(args) 仍只返回文本。
+            message = tool.invoke({"type": "tool_call", "name": call.name,
+                                   "id": call.call_id, "args": call.args})
+            output, stats = message.content, message.artifact or {}
         except Exception as exc:
-            output = f"{type(exc).__name__}: {exc}"
+            kind = "ToolException" if isinstance(exc, ShellFailure) else type(exc).__name__
+            output = f"{kind}: {exc}"
+            stats = {"error_kind": type(exc).__name__}
+            if isinstance(exc, ShellFailure):
+                stats.update(exc.stats)
             status = "error"
         else:
             status = "success"
-        return ToolResult(call.call_id, call.name, status, _limit_output(self._redact(str(output))))
+        text = self._redact(str(output))
+        if len(text) > MAX_OUTPUT:
+            stats["truncated"] = True
+        return ToolResult(call.call_id, call.name, status, _limit_output(text), stats)

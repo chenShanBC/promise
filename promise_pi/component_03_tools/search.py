@@ -38,6 +38,8 @@ class ScanLimit(Exception):
 class ScanBudget:
     def __init__(self, *, deadline=None, entries=None, bytes_left=None):
         self.deadline = time.monotonic() + MAX_SEARCH_SECONDS if deadline is None else deadline
+        self.result_count = 0
+        self.incomplete = False
         self.entries_left = MAX_SCAN_ENTRIES if entries is None else entries
         self.bytes_left = MAX_SCAN_BYTES if bytes_left is None else bytes_left
 
@@ -192,6 +194,8 @@ def find_paths(root, pattern, budget):
     except ScanLimit as exc:
         reason = str(exc)
 
+    budget.result_count = len(results)
+    budget.incomplete = bool(reason)
     output = sorted(results)
     if reason:
         output.append(_notice(reason))
@@ -320,6 +324,8 @@ def find_matches(root, target, pattern, regex, budget):
     except ScanLimit as exc:
         reason = str(exc)
 
+    budget.result_count = len(matches)
+    budget.incomplete = bool(reason)
     result = [f"{path}:{line}:{text}" for path, line, text in sorted(matches)]
     if reason:
         result.append(_notice(reason))

@@ -33,6 +33,7 @@ class ToolResult:
     name: str
     status: Literal["success", "error"]
     output: str
+    metadata: dict | None = None  # 仅用于生成事件，投递给 Loop 前移除。
 
 
 Item = SystemMessage | UserMessage | AssistantMessage | ToolResult

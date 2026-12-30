@@ -1,4 +1,4 @@
-# Promise Coding Agent V0.1.1 · Baseline
+# Promise Coding Agent V0.1.2 · Baseline
 
 在一个 CLI 会话内连续完成检索、编辑和验证。先读 [Component 00 · Core](core/README.md)，再沿着一次工具调用看 Loop、模型和工具如何协作。
 
@@ -30,13 +30,28 @@ python -m promise_pi --cwd D:\work\example "运行单元测试，修复失败项
 | `--cwd` | 当前目录。工具从这里工作，项目说明也从这里向上查找到 Git 根目录 |
 | `--permission-mode` | 默认 `workspace`。`full` 允许 list_dir、read、write、edit 访问工作区外。glob 和 grep 始终限于工作区 |
 | `--command-timeout` | 单次 shell 命令 30 秒，必须为正整数 |
+| `-v`、`--verbose` | 显示任务 ID、Step、模型耗时与工具调用 ID |
 | `task` | 可选的首条任务。完成后继续等待输入 |
 
 `shell` 在两种模式下都能以当前用户权限访问工作区外。建议先在受信任的练习仓库验收。项目说明每层依次选取 AGENTS.override.md、AGENTS.md、PROMISE.md 中第一个可用文件。
 
+## 执行进度
+
+默认显示工具目标、实际结果、耗时和任务统计。终端支持时原位更新运行状态。文件修改带精简 Diff，Shell 执行前展示允许公开的命令摘要。调试模式同样执行脱敏。
+
+```text
+  ✓ Read   calc.py:1-4  · 1ms
+  ✓ Edit   calc.py  · +1 -1 · 3ms
+      -    return a - b
+      +    return a + b
+  ✓ Shell  python calc.py  · exit 0 · 195ms
+```
+
+[客户端接入说明](clients/README.md) 包含独立 JSON 客户端示例。[CLI](clients/cli/README.md) 介绍格式、终端兼容性和展示边界。
+
 ## 沿着一条请求阅读源码
 
-1. [CLI](utils/cli.py) 读取输入，[脱敏模块](utils/redaction.py) 遮盖敏感信息，[配置](config.py) 提供权限、模型环境和项目说明。
+1. [CLI](clients/cli/app.py) 读取输入，[脱敏模块](utils/redaction.py) 遮盖敏感信息，[配置](config.py) 提供权限、模型环境和项目说明。
 2. [Bootstrap](core/bootstrap.py) 创建组件，在 [注册表](core/registry.py) 中绑定请求类型和处理器。[Runtime](core/runtime.py) 驱动 Loop，通过注册表投递 [公共消息](core/messages.py)。只有模型可见的 Item 进入历史。
 3. [Component 01 · Agent Loop](component_01_agent_loop/README.md) 创建 Turn。每次请求模型推进一个 Step。模型直答时结束本次任务。
 4. [Component 02 · 模型接入](component_02_model/README.md) 转换消息并返回正文及工具调用。SDK 请求超时 60 秒，关闭自动重试。

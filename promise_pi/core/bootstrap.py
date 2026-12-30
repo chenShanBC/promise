@@ -14,11 +14,12 @@ def assemble(
     loop: AgentLoop,
     model: Component[ModelRequest, ModelResponse],
     tools: Component[ToolRequest, ToolResult],
+    *, redact=None,
 ) -> Runtime:
     registry = ComponentRegistry()
     registry.register(ModelRequest, model.handle)
     registry.register(ToolRequest, tools.handle)
-    return Runtime(loop, registry)
+    return Runtime(loop, registry, redact=redact)
 
 
 def bootstrap(args, prompt: str, settings: dict, redact: SecretRedactor) -> Runtime:
@@ -27,4 +28,4 @@ def bootstrap(args, prompt: str, settings: dict, redact: SecretRedactor) -> Runt
     tool_registry = ToolRegistry(tools, redact.text)
     model = ModelAdapter(tool_registry.definitions(), redact, **settings)
     loop = AgentLoop(redact.text(prompt))
-    return assemble(loop, model, tool_registry)
+    return assemble(loop, model, tool_registry, redact=redact.text)
