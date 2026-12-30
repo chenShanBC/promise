@@ -1,13 +1,12 @@
 from collections.abc import Callable
 from pathlib import Path
-
-from langchain_core.tools import BaseTool
-from langchain_core.utils.function_calling import convert_to_openai_tool
+from typing import TYPE_CHECKING
 
 from ..core.messages import ToolRequest, ToolResult
 from ..utils.redaction import SecretRedactor
-from .files import file_tools, _limit_output
-from .shell import shell_tool
+
+if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
 
 DEFAULT_COMMAND_TIMEOUT = 30
 PERMISSION_MODES = ("workspace", "full")
@@ -19,8 +18,12 @@ def create_tools(
     command_timeout: int = DEFAULT_COMMAND_TIMEOUT,
     permission_mode: str = "workspace",
     redact: Callable[[str], str] | None = None,
-) -> list[BaseTool]:
+) -> list["BaseTool"]:
     """按所选权限模式创建文件工具，命令从工作区启动。"""
+    # CLI 解析参数时只需要默认值，装配工具时再加载 SDK。
+    from .files import file_tools
+    from .shell import shell_tool
+
     if permission_mode not in PERMISSION_MODES:
         raise ValueError("权限模式必须为 workspace 或 full")
     if command_timeout < 1:
@@ -38,9 +41,13 @@ class ToolRegistry:
         self._redact = redact
 
     def definitions(self):
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+
         return [convert_to_openai_tool(tool) for tool in self._tools.values()]
 
     def handle(self, request: ToolRequest) -> ToolResult:
+        from .files import _limit_output
+
         call = request.call
         try:
             output = self._tools[call.name].invoke(call.args)

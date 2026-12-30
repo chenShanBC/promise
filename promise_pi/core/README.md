@@ -23,7 +23,7 @@
 
 ## 5. 内部执行流程
 
-1. CLI 调用 `bootstrap`。它创建工具注册表，取出工具描述，初始化模型和 Loop，再调用 `assemble` 完成注册。
+1. CLI 调用 `bootstrap`。交互模式下这一步与首次输入并行，首条任务会等待装配完成。它创建工具注册表，取出工具描述，初始化模型和 Loop，再调用 `assemble` 完成注册。
 2. 用户输入交给 Loop。Runtime 第一次 `send(None)` 启动生成器，取得第一条请求。
 3. `dispatch` 按请求的实际类型查找处理器，调用一次并返回结果。Runtime 把响应送回生成器。
 4. Loop 继续发出请求或返回 `TurnCompleted`。只有生成器推进时的 StopIteration 表示任务结束。

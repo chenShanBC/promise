@@ -1,5 +1,6 @@
 import signal
 import sys
+from threading import Event, current_thread, main_thread
 from unittest.mock import patch
 
 import pytest
@@ -74,3 +75,47 @@ def test_prompt_priority_and_git_boundary(tmp_path):
     prompt = system_prompt(sub, "workspace")
     assert prompt.index("project-rules") < prompt.index("specific-rules")
     assert "outside-repo" not in prompt and "ignored-rules" not in prompt
+
+
+def test_interactive_input_overlaps_initialization_and_reuses_runtime(invoke, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+    started, typing = Event(), Event()
+    initialize = cli._initialize
+    inputs = iter(["  ", "first", "second", "/exit"])
+
+    def slow_start(args, redact):
+        assert current_thread() is not main_thread()
+        started.set()
+        assert typing.wait(timeout=5), "初始化不应阻塞输入"
+        return initialize(args, redact)
+
+    def read(prompt):
+        assert prompt == "promise> "
+        assert current_thread() is main_thread()
+        assert started.wait(timeout=5)
+        typing.set()
+        return next(inputs)
+
+    invoke.side_effect = [AIMessage(content="one"), AIMessage(content="two")]
+    monkeypatch.setattr("builtins.input", read)
+    with patch.object(cli, "_initialize", side_effect=slow_start) as startup:
+        assert cli.main() == 0
+    startup.assert_called_once()
+    assert invoke.call_count == 2
+    assert [m.content for m in invoke.call_args.args[0][1:]] == ["first", "one", "second"]
+
+
+def test_preload_failure_stops_before_task(invoke, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+    monkeypatch.setattr("builtins.input", lambda _: "first")
+    with patch.object(cli, "_initialize", side_effect=ValueError("private-value")):
+        assert cli.main() == 2
+    invoke.assert_not_called()
+    err = capsys.readouterr().err
+    assert "初始化失败" in err and "private-value" not in err
+
+
+def test_exit_at_first_prompt_never_calls_model(invoke, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+    assert cli.main() == 0
+    invoke.assert_not_called()
