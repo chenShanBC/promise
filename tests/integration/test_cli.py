@@ -7,7 +7,13 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from promise_pi.clients.cli import app as cli
+from promise_pi.component_03_tools import PERMISSION_MODES
 from promise_pi.config import system_prompt
+
+
+def _feed(monkeypatch, *replies):
+    pending = iter(replies)
+    monkeypatch.setattr("builtins.input", lambda _: next(pending))
 
 
 @pytest.fixture
@@ -120,6 +126,42 @@ def test_interactive_input_overlaps_initialization_and_reuses_runtime(invoke, mo
     startup.assert_called_once()
     assert invoke.call_count == 2
     assert [m.content for m in invoke.call_args.args[0][1:]] == ["first", "one", "second"]
+
+
+def test_help_command_prints_guide_without_model_call(invoke, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+    _feed(monkeypatch, "/help", "/exit")
+    assert cli.main() == 0
+    invoke.assert_not_called()
+    out = capsys.readouterr().out
+    assert out.count("内置命令") == 1
+    assert "/help" in out and "/exit" in out and "Ctrl+C" in out
+    assert all(mode in out for mode in PERMISSION_MODES)
+    assert f"工作区      {tmp_path.resolve()}" in out
+    assert "权限模式    workspace" in out and "命令超时    30 秒" in out
+    assert "回答:" not in out and "[model]" not in out and "\x1b" not in out
+
+
+def test_help_as_first_task_reports_current_settings(invoke, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path),
+                                      "--permission-mode", "full", "-v", "/help"])
+    _feed(monkeypatch, "/exit")
+    assert cli.main() == 0
+    invoke.assert_not_called()
+    out = capsys.readouterr().out
+    assert "内置命令" in out and "权限模式    full" in out and "调试模式    开" in out
+
+
+def test_help_between_turns_keeps_session_and_history(invoke, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+    _feed(monkeypatch, "first", "/help", "second", "/exit")
+    invoke.side_effect = [AIMessage(content="one"), AIMessage(content="two")]
+    assert cli.main() == 0
+    assert invoke.call_count == 2
+    out = capsys.readouterr().out
+    assert out.index("回答: one") < out.index("内置命令") < out.index("回答: two")
+    history = " ".join(str(item.content) for item in invoke.call_args.args[0])
+    assert "/help" not in history and "first" in history and "second" in history
 
 
 def test_preload_failure_stops_before_task(invoke, tmp_path, monkeypatch, capsys):

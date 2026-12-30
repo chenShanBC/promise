@@ -25,6 +25,40 @@ def _read_task():
             return task
 
 
+def _help_text(args):
+    """内置命令说明。只读启动参数，不进入 Runtime，也不请求模型。"""
+    return "\n".join([
+        "Promise Coding Agent V0.1.2 · 内置命令（不调用模型）",
+        "",
+        "命令",
+        "  /help  显示本帮助",
+        "  /exit  退出会话，已写入的文件不会回滚",
+        "",
+        "快捷操作",
+        "  Ctrl+C        中断并退出，已执行的修改不会回滚",
+        "  Ctrl+D        结束输入（EOF）并退出",
+        "  空行          忽略，继续等待下一条输入",
+        "  -v/--verbose  启动时添加，显示任务 ID、模型 Step 和工具调用 ID",
+        "",
+        "权限模式（--permission-mode 启动时选择）",
+        "  workspace  默认。list_dir、read、write、edit 限于工作区，并保护 .git、.env 等路径",
+        "  full       list_dir、read、write、edit 可按当前系统用户权限访问工作区外",
+        "  glob/grep  两种模式都只搜索工作区",
+        "  shell      两种模式都以当前用户权限从工作区启动，不受工作区或受保护路径限制",
+        "",
+        "基本使用",
+        "  python -m promise_pi [选项] [首条任务]",
+        "  在 promise> 提示符下输入任务交给模型执行，完成后可继续追问，会话历史只保存在内存中。",
+        "  模型调用次数、总时长和费用没有自动上限；单次 shell 命令默认 30 秒，可用 --command-timeout 调整。",
+        "",
+        "当前会话",
+        f"  工作区      {args.cwd}",
+        f"  权限模式    {args.permission_mode}",
+        f"  命令超时    {args.command_timeout} 秒",
+        f"  调试模式    {'开' if args.verbose else '关'}",
+    ])
+
+
 def _start(args, redact):
     if args.task is not None:
         return args.task, _initialize(args, redact)
@@ -58,12 +92,15 @@ def main() -> int:
         renderer = TerminalRenderer(verbose=args.verbose)
         with tracing_context(enabled=False):
             while task != "/exit":
-                result = runtime.run(UserInput(redact.text(task)), on_event=renderer.handle)
-                code = int(bool(result.error))
-                if result.error:
-                    print(clean(result.error, redact.text), file=sys.stderr)
+                if task == "/help":
+                    print(_help_text(args))
                 else:
-                    print(f"回答: {clean(result.answer, redact.text)}")
+                    result = runtime.run(UserInput(redact.text(task)), on_event=renderer.handle)
+                    code = int(bool(result.error))
+                    if result.error:
+                        print(clean(result.error, redact.text), file=sys.stderr)
+                    else:
+                        print(f"回答: {clean(result.answer, redact.text)}")
                 task = _read_task()
         return 0
     except EOFError:
