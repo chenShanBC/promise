@@ -43,3 +43,39 @@ def test_edit_end(tmp_path, tools):
         msg = invoke(tools['edit'], path='x', old_text=old, new_text=new)
         assert '末尾换行' in msg.content and '末尾换行' in msg.artifact['diff_preview']
         assert target.read_bytes() == b'\xef\xbb\xbffirst\r\nabc' + (b'\r\n' if new.endswith('\n') else b'')
+
+
+@pytest.mark.parametrize('name,args', [
+    ('read', dict(path='x')), ('list_dir', {}), ('grep', dict(pattern='x')),
+    ('glob', dict(pattern='*')), ('shell', dict(command='echo ok')),
+    ('write', dict(path='new', content='abc')), ('edit', dict(path='x', old_text='a', new_text='b')),
+])
+def test_extra_field(tmp_path, tools, name, args):
+    (tmp_path / 'x').write_text('a')
+    with pytest.raises((ToolException, ValidationError), match='start_lien'):
+        tools[name].invoke(dict(**args, start_lien=2))
+    assert not (tmp_path / 'new').exists() and (tmp_path / 'x').read_text() == 'a'
+
+
+def test_legacy_runtime_and_recovery(tmp_path):
+    from unittest.mock import Mock
+    from promise_pi.runtime import Runtime
+    from promise_pi.component_01_agent_loop import AgentLoop
+    from promise_pi.component_03_tools import ToolRegistry
+    from promise_pi.core.messages import ModelResponse, ToolCall, UserInput
+    from promise_pi.utils.redaction import SecretRedactor
+
+    (tmp_path / 'x').write_text('-----BEGIN PRIVATE KEY-----\nfixture\n')
+    model = Mock()
+    model.handle.side_effect = [
+        ModelResponse(calls=(ToolCall('1', 'read', dict(path='x', start_lien='opaque')),)),
+        ModelResponse(calls=(ToolCall('2', 'read', dict(path='x', start_line=2)),)),
+        ModelResponse(text='done'),
+    ]
+    runtime = Runtime(AgentLoop('system'), model, ToolRegistry(create_tools(tmp_path), SecretRedactor().text))
+    events = []
+    assert runtime.run(UserInput('read'), on_event=events.append).answer == 'done'
+    history = model.handle.call_args.args[0].history
+    assert 'start_lien' in history[-3].output and 'opaque' not in history[-3].output
+    assert 'fixture' not in str(history) + str(events)
+    assert history[-1].output.strip() == '2: [REDACTED]'

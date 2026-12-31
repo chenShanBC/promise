@@ -32,7 +32,12 @@ def create_tools(
     if not root.is_dir():
         raise ValueError("工作区必须是目录")
     redact = redact if redact is not None else SecretRedactor().text
-    return [*file_tools(root, permission_mode, redact), shell_tool(root, command_timeout, redact)]
+    tools = [*file_tools(root, permission_mode, redact), shell_tool(root, command_timeout, redact)]
+    for tool in tools:
+        schema = tool.args_schema
+        schema.model_config.update(extra="forbid", hide_input_in_errors=True)
+        schema.model_rebuild(force=True)
+    return tools
 
 
 class ToolRegistry:
@@ -46,6 +51,7 @@ class ToolRegistry:
         return [convert_to_openai_tool(tool) for tool in self._tools.values()]
 
     def handle(self, request: ToolRequest) -> ToolResult:
+        from pydantic import ValidationError
         from .files import MAX_OUTPUT, _limit_output
         from .shell import ShellFailure
 
@@ -60,6 +66,9 @@ class ToolRegistry:
             kind = "ToolException" if isinstance(exc, ShellFailure) else type(exc).__name__
             output = f"{kind}: {exc}"
             stats = {"error_kind": type(exc).__name__}
+            if isinstance(exc, ValidationError):
+                fields = ", ".join(tool.args_schema.model_fields)
+                output = f"工具参数无效，允许参数 {fields}。{exc}"
             if isinstance(exc, ShellFailure):
                 stats.update(exc.stats)
             status = "error"
