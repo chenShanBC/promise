@@ -56,3 +56,48 @@ class SecretRedactor:
                 for key, item in value.items()
             }
         return value
+
+
+_KEY_MARKER = re.compile(r'-----(BEGIN|END) ([A-Z0-9 ]*PRIVATE KEY)-----')
+MAX_LINE = 65536
+
+
+class KeyRegion:
+    """Track PEM blocks before selecting lines or shortening matches."""
+
+    def __init__(self):
+        self.kind = None
+
+    def protected(self, line):
+        hide = self.kind is not None
+        for marker in _KEY_MARKER.finditer(line):
+            action, kind = marker.groups()
+            if action == 'BEGIN':
+                self.kind = kind
+                hide = True
+            elif self.kind == kind:
+                self.kind = None
+        return hide
+
+
+def safe_lines(stream, redact):
+    """Yield one safe record per physical line, including skipped lines."""
+    region = KeyRegion()
+    while line := stream.readline(MAX_LINE):
+        oversized = len(line) == MAX_LINE and not line.endswith('\n')
+        if oversized:
+            # Don't expose fragments of an assignment or a key across a cut.
+            # Keep only marker context while consuming the rest of this line.
+            tail = ''
+            while line:
+                block = tail + line
+                region.protected(block)
+                tail = block[-256:]
+                if line.endswith('\n'):
+                    break
+                line = stream.readline(MAX_LINE)
+            yield '… output truncated (long line) …\n', True
+        elif region.protected(line):
+            yield REDACTED + ('\n' if line.endswith('\n') else ''), False
+        else:
+            yield redact(line), False

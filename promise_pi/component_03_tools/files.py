@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from langchain_core.tools import ToolException, tool
 
+from ..utils.redaction import safe_lines
 from . import search
 
 MAX_OUTPUT = 8_000
@@ -54,13 +55,19 @@ def file_tools(root: Path, permission_mode: str, redact):
         """Read UTF-8 text with line numbers. Use a 1-based start line and 1–200 lines."""
         if start_line < 1 or not 1 <= line_count <= 200:
             raise ToolException("start_line 必须至少为 1，line_count 必须在 1 到 200 之间")
+        selected = OutputBuffer()
+        count = 0
+        clipped = False
         with file_path(path).open(encoding="utf-8-sig") as stream:
-            lines = list(islice(stream, start_line - 1, start_line - 1 + line_count))
-            selected = "".join(f"{number}: {line}" for number, line in enumerate(lines, start_line))
-        stats = {"lines_read": len(lines)}
-        if lines:
-            stats.update(start_line=start_line, end_line=start_line + len(lines) - 1)
-        return _bounded(redact(selected) or "(no lines in the requested range)", stats)
+            rows = islice(safe_lines(stream, redact), start_line - 1, start_line - 1 + line_count)
+            for number, (line, shortened) in enumerate(rows, start_line):
+                clipped |= shortened
+                selected.append(f"{number}: {line}")
+                count += 1
+        stats = {"lines_read": count, "truncated": clipped or selected.truncated}
+        if count:
+            stats.update(start_line=start_line, end_line=start_line + count - 1)
+        return _bounded(selected.text() or "(no lines in the requested range)", stats)
 
     @tool(response_format="content_and_artifact")
     def write(path: str, content: str) -> tuple[str, dict]:
@@ -165,10 +172,37 @@ def _replace_file(target: Path, original: bytes, updated: bytes) -> None:
 
 
 def _bounded(text: str, stats: dict) -> tuple[str, dict]:
-    return _limit_output(text), {**stats, "truncated": len(text) > MAX_OUTPUT}
+    return _limit_output(text), {**stats, "truncated": stats.get("truncated", False) or len(text) > MAX_OUTPUT}
 
 
 def _limit_output(text: str) -> str:
     if len(text) <= MAX_OUTPUT:
         return text
-    return text[:MAX_OUTPUT // 2] + "\n… output truncated …\n" + text[-MAX_OUTPUT // 2:]
+    return _join_preview(text, text)
+
+
+def _join_preview(head, tail):
+    marker = "\n… output truncated …\n"
+    half = (MAX_OUTPUT - len(marker)) // 2
+    return head[:half] + marker + tail[-half:]
+
+
+class OutputBuffer:
+    """Keep the start and end of already redacted text."""
+
+    def __init__(self):
+        self.head = self.tail = ""
+        self.truncated = False
+
+    def append(self, text):
+        remaining = MAX_OUTPUT // 2 - len(self.head)
+        self.head += text[:remaining]
+        self.tail += text[remaining:]
+        if len(self.tail) > MAX_OUTPUT // 2:
+            self.truncated = True
+            self.tail = self.tail[-(MAX_OUTPUT // 2):]
+
+    def text(self):
+        if self.truncated and len(self.tail) == MAX_OUTPUT // 2:
+            return _join_preview(self.head, self.tail)
+        return self.head + self.tail

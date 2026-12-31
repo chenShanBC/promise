@@ -11,6 +11,12 @@ import tempfile
 import time
 from pathlib import Path
 
+if __name__ == "__main__":
+    # -I -S worker: import only from this installation, never the search target.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from promise_pi.utils.redaction import KeyRegion, REDACTED, SecretRedactor
+
 MAX_SCAN_ENTRIES = 10_000
 MAX_SCAN_BYTES = 16 * 1024 * 1024
 MAX_SEARCH_SECONDS = 3.0
@@ -40,6 +46,7 @@ class ScanBudget:
         self.deadline = time.monotonic() + MAX_SEARCH_SECONDS if deadline is None else deadline
         self.result_count = 0
         self.incomplete = False
+        self.truncated = False
         self.entries_left = MAX_SCAN_ENTRIES if entries is None else entries
         self.bytes_left = MAX_SCAN_BYTES if bytes_left is None else bytes_left
 
@@ -260,22 +267,25 @@ def _grep_matches(root, target, matches_line, budget):
     else:
         raise SearchError("路径不存在")
 
+    redact = SecretRedactor().text
     n_matches = 0
     for file_path in files:
         text = _read_candidate(file_path, budget)
         if text is None:
             continue
         label = path_label(root, file_path)
+        region = KeyRegion()
         for number, line in enumerate(text.splitlines(), 1):
             budget.remaining_time()
-            if not matches_line(line):
+            protected = region.protected(line)
+            match = matches_line(line)
+            if not match:
                 continue
             if n_matches >= MAX_GREP_MATCHES:
                 raise ScanLimit(f"limited to {MAX_GREP_MATCHES} matches")
             n_matches += 1
-            clipped = line[:MAX_GREP_LINE_CHARS] + "…" if len(line) > MAX_GREP_LINE_CHARS else line
-            yield label, number, clipped
-    budget.remaining_time()
+            safe = REDACTED if protected else redact(line)
+            yield label, number, safe[:MAX_GREP_LINE_CHARS] + ("…" if len(safe) > MAX_GREP_LINE_CHARS else "")
 
 
 def _regex_worker():
@@ -344,7 +354,7 @@ def find_matches(root, target, pattern, regex, budget):
         if regex:
             _run_regex(root, target, pattern, budget, matches)
         else:
-            matches.extend(_grep_matches(root, target, lambda line: pattern in line, budget))
+            matches.extend(_grep_matches(root, target, re.compile(re.escape(pattern)).search, budget))
     except ScanLimit as exc:
         reason = str(exc)
 
