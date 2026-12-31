@@ -57,6 +57,26 @@ def test_extra_field(tmp_path, tools, name, args):
     assert not (tmp_path / 'new').exists() and (tmp_path / 'x').read_text() == 'a'
 
 
+def test_huge_line(tmp_path, tools):
+    (tmp_path / 'x').write_text('x' * 2_000_000 + '\nafter')
+    assert tools['read'].invoke(dict(path='x', start_line=2)) == '2: after'
+    assert invoke(tools['read'], path='x').artifact['truncated']
+
+
+def test_shell_bounded_capture(tmp_path, tools):
+    import sys
+    (tmp_path / 'output.py').write_text(
+        'print("START")\nprint("abc" * 512 + "\\n")\n'
+        'for _ in range(1200): print("x" * 1024)\n'
+        'print("-----BEGIN PRIVATE KEY-----")\nprint("fixture")\n'
+        'print("-----END PRIVATE KEY-----")\nprint("42 passed")\n')
+    msg = invoke(tools['shell'], command=f'"{Path(sys.executable).as_posix()}" output.py')
+    assert len(msg.content) <= 8000
+    assert msg.artifact['truncated'] and msg.artifact['passed'] == 42
+    assert 'fixture' not in msg.content and '[REDACTED]' in msg.content
+    assert 'START' in msg.content and '42 passed' in msg.content
+
+
 def test_legacy_runtime_and_recovery(tmp_path):
     from unittest.mock import Mock
     from promise_pi.runtime import Runtime
@@ -79,3 +99,17 @@ def test_legacy_runtime_and_recovery(tmp_path):
     assert 'start_lien' in history[-3].output and 'opaque' not in history[-3].output
     assert 'fixture' not in str(history) + str(events)
     assert history[-1].output.strip() == '2: [REDACTED]'
+
+
+def test_split_marker_and_independent_limits(tmp_path, tools, monkeypatch):
+    from promise_pi.component_03_tools import search
+    from promise_pi.utils.redaction import MAX_LINE
+
+    path = tmp_path / 'key.txt'
+    path.write_text('x' * (MAX_LINE - 5) + '-----BEGIN PRIVATE KEY-----\nfixture\n')
+    msg = invoke(tools['read'], path=path.name, start_line=2)
+    assert 'fixture' not in msg.content and '[REDACTED]' in msg.content
+    path.write_text('x' * 600 + 'match\nmatch')
+    monkeypatch.setattr(search, 'MAX_GREP_MATCHES', 1)
+    msg = invoke(tools['grep'], pattern='match')
+    assert msg.artifact['incomplete'] and msg.artifact['truncated']

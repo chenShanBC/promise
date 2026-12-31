@@ -1,6 +1,7 @@
 """独立的 JSON 客户端。无需导入 CLI 或改动 Runtime。"""
 
 import json
+import os
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -47,8 +48,11 @@ def run_calls(root, *calls):
 
 
 def test_second_client_seven_tools(tmp_path, monkeypatch):
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(
-        stdout=b"private log\n1 failed, 32 passed", returncode=1))
+    def failed_test(*args, stdout, **kwargs):
+        os.write(stdout, b"private log\n1 failed, 32 passed")
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(subprocess, "run", failed_test)
     records = run_calls(tmp_path,
         ToolCall("1", "write", dict(path="calc.py", content="one\ntwo\n")),
         ToolCall("2", "list_dir", {}), ToolCall("3", "glob", dict(pattern="**/*.py")),

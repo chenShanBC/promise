@@ -1,21 +1,91 @@
 """从目标工作区执行命令。"""
 
+import io
 import locale
 import os
 import re
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from langchain_core.tools import ToolException, tool
 
-from .files import _limit_output
+from ..utils.redaction import safe_lines
+from .files import MAX_OUTPUT, OutputBuffer, _limit_output
 
 
 class ShellFailure(ToolException):
     def __init__(self, message, **stats):
         super().__init__(message)
         self.stats = stats
+
+
+class _PipeReader(io.RawIOBase):
+    """Stop at an empty pipe after command exit, even if a descendant holds it open."""
+
+    def __init__(self, fd, done):
+        self.fd = fd
+        self.done = done
+        self.remaining = 1024 * 1024  # Bound draining if a descendant keeps writing.
+        os.set_blocking(fd, False)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        while True:
+            finished = self.done.is_set()
+            try:
+                data = os.read(self.fd, len(buffer))
+            except BlockingIOError:
+                if finished:
+                    return 0
+                self.done.wait(0.002)
+                continue
+            if self.done.is_set():
+                self.remaining -= len(data)
+                if self.remaining <= 0:
+                    return 0
+            buffer[:len(data)] = data
+            return len(data)
+
+
+def _capture(fd, done, redact):
+    output = OutputBuffer()
+    raw = _PipeReader(fd, done)
+    with io.TextIOWrapper(io.BufferedReader(raw), encoding="utf-8", errors="surrogateescape") as stream:
+        def clean(line):
+            if re.search(r"[\udc80-\udcff]", line):
+                line = line.encode("utf-8", "surrogateescape").decode(
+                    locale.getpreferredencoding(False), errors="replace")
+            return redact(line)
+
+        for line, clipped in safe_lines(stream, clean):
+            output.append(line)
+            output.truncated |= clipped
+    if raw.remaining <= 0:
+        output.append("\n… output truncated (pipe drain limit) …")
+        output.truncated = True
+    return output
+
+
+def _run(argv, redact, **kwargs):
+    # Drain the pipe concurrently so timeout checks never depend on log traffic.
+    read_fd, write_fd = os.pipe()
+    done = threading.Event()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            capture = pool.submit(_capture, read_fd, done, redact)
+            try:
+                result = subprocess.run(argv, stdout=write_fd, stderr=subprocess.STDOUT, **kwargs)
+            finally:
+                os.close(write_fd)
+                done.set()
+            return result, capture.result()
+    finally:
+        os.close(read_fd)
 
 
 def shell_tool(root: Path, command_timeout: int, redact):
@@ -53,20 +123,19 @@ def shell_tool(root: Path, command_timeout: int, redact):
             argv = ["/bin/sh", "-c", command]
 
         try:
-            result = subprocess.run(
-                argv, executable=executable, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=command_timeout,
+            result, capture = _run(
+                argv, redact, executable=executable, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                timeout=command_timeout,
             )
         except subprocess.TimeoutExpired:
             raise ShellFailure(f"命令超时（{command_timeout} 秒）", timed_out=True) from None
         except OSError as exc:
             raise ToolException(f"无法启动 {shell_name}：{exc}") from exc
-        try:
-            output = result.stdout.decode("utf-8")
-        except UnicodeDecodeError:
-            output = result.stdout.decode(locale.getpreferredencoding(False), errors="replace")
-        report = f"Exit code: {result.returncode}\n{_limit_output(redact(output).strip())}"
-        stats = {"exit_code": result.returncode, "timed_out": False}
+        output = capture.text().strip()
+        report = f"Exit code: {result.returncode}\n{output}"
+        stats = {"exit_code": result.returncode, "timed_out": False,
+                 "truncated": capture.truncated or len(report) > MAX_OUTPUT}
+        report = _limit_output(report)
         # 只抽取常见测试计数与固定错误类别，不将子进程日志传给客户端。
         for count, kind in re.findall(r"\b(\d{1,7}) (passed|failed|skipped)\b", output[-1000:]):
             stats[kind] = int(count)
