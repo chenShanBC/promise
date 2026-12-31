@@ -44,7 +44,9 @@ def tool_summary(result):
             parts.append(f"{count} {unit}")
     if result.get("lines_read") == 0:
         parts.append("0 lines")
-    if "added_lines" in result:
+    if "final_newline" in result:
+        parts.append("添加文件末尾换行" if result["final_newline"] else "删除文件末尾换行")
+    if result.get("added_lines") or result.get("removed_lines"):
         parts.append(f'+{result["added_lines"]} -{result["removed_lines"]}')
     if "exit_code" in result:
         parts.append(f'exit {result["exit_code"]}')

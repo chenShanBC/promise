@@ -12,7 +12,7 @@ _FIELDS = {
 _STATS = {
     "list_dir": ("entry_count",), "glob": ("file_count",), "grep": ("match_count",),
     "read": ("start_line", "end_line", "lines_read"), "write": ("lines_written",),
-    "edit": ("added_lines", "removed_lines"), "shell": ("exit_code", "timed_out", "passed", "failed", "skipped"),
+    "edit": ("added_lines", "removed_lines", "final_newline"), "shell": ("exit_code", "timed_out", "passed", "failed", "skipped"),
 }
 _ERRORS = {
     "FileNotFoundError": "找不到文件或目录", "FileExistsError": "目标文件已存在",

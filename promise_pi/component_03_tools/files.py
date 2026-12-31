@@ -99,6 +99,10 @@ def file_tools(root: Path, permission_mode: str, redact):
         if first == -1 or content.find(old_text, first + 1) != -1:
             raise ToolException("old_text 必须在文件中恰好匹配一次")
         updated = content[:first] + new_text + content[first + len(old_text):]
+        encoding = "utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"
+        encoded = updated.encode(encoding)
+        if original == encoded:
+            raise ToolException("编辑未产生有效变化，文件内容保持不变")
         label = search.path_label(root, target)
         before, after = content.splitlines(), updated.splitlines()
         changes = list(unified_diff(before, after, f"a/{label}", f"b/{label}", lineterm=""))
@@ -111,11 +115,16 @@ def file_tools(root: Path, permission_mode: str, redact):
         if safe_before != content or safe_after != updated:
             changes = list(unified_diff(safe_before.splitlines(), safe_after.splitlines(),
                                         f"a/{label}", f"b/{label}", lineterm=""))
+        if content.endswith(("\r", "\n")) != updated.endswith(("\r", "\n")):
+            note = "添加文件末尾换行" if updated.endswith(("\r", "\n")) else "删除文件末尾换行"
+            stats["final_newline"] = updated.endswith(("\r", "\n"))
+            if not changes:
+                changes = [f"--- a/{label}", f"+++ b/{label}"]
+            changes.insert(2, note)
         diff = redact("\n".join(changes))
         if not _is_protected(target) and target.suffix.lower() not in {".pem", ".key", ".p12"}:
             stats["diff_preview"] = "\n".join(changes[2:])
-        encoding = "utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"
-        _replace_file(target, original, updated.encode(encoding))
+        _replace_file(target, original, encoded)
         return _bounded(diff or f"Updated {redact(label)}", stats)
 
     @tool(response_format="content_and_artifact")
@@ -141,7 +150,7 @@ def file_tools(root: Path, permission_mode: str, redact):
         target = file_path(path)
         try:
             text = search.find_matches(root, target, pattern, regex, budget)
-            return _bounded(redact(text), {"match_count": budget.result_count, "incomplete": budget.incomplete})
+            return _bounded(redact(text), {"match_count": budget.result_count, "truncated": budget.truncated, "incomplete": budget.incomplete})
         except search.SearchError as exc:
             raise ToolException(str(exc)) from exc
 

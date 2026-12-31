@@ -285,7 +285,17 @@ def _grep_matches(root, target, matches_line, budget):
                 raise ScanLimit(f"limited to {MAX_GREP_MATCHES} matches")
             n_matches += 1
             safe = REDACTED if protected else redact(line)
-            yield label, number, safe[:MAX_GREP_LINE_CHARS] + ("…" if len(safe) > MAX_GREP_LINE_CHARS else "")
+            clipped = len(safe) > MAX_GREP_LINE_CHARS
+            if clipped:
+                width = MAX_GREP_LINE_CHARS - 2
+                # Redaction may move a match. Never clip raw credentials.
+                pos = match.start() if safe == line else len(redact(line[:match.start()]))
+                padding = max(0, (width - (match.end() - match.start())) // 2)
+                start = min(max(0, pos - padding), len(safe) - width)
+                stop = start + width
+                safe = ("…" if start else "") + safe[start:stop] + ("…" if stop < len(safe) else "")
+            yield label, number, safe, clipped
+    budget.remaining_time()
 
 
 def _regex_worker():
@@ -360,7 +370,10 @@ def find_matches(root, target, pattern, regex, budget):
 
     budget.result_count = len(matches)
     budget.incomplete = bool(reason)
-    result = [f"{path}:{line}:{text}" for path, line, text in sorted(matches)]
+    budget.truncated = any(item[3] for item in matches)
+    result = [f"{path}:{line}:{text}" for path, line, text, _ in sorted(matches)]
+    if budget.truncated:
+        result.append("… output truncated (long lines) …")
     if reason:
         result.append(_notice(reason))
     return "\n".join(result) or "(no matches)"
