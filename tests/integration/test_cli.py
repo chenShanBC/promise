@@ -1,3 +1,4 @@
+import re
 import signal
 import sys
 from threading import Event, current_thread, main_thread
@@ -9,6 +10,30 @@ from langchain_core.messages import AIMessage, ToolMessage
 from promise_pi.clients.cli import app as cli
 from promise_pi.component_03_tools import PERMISSION_MODES
 from promise_pi.config import system_prompt
+
+
+class FakeTTY:
+    """只模拟交互终端的外部特征：isatty、UTF-8 编码和可写流。"""
+
+    encoding = "utf-8"
+
+    def __init__(self):
+        self.chunks = []
+
+    def isatty(self):
+        return True
+
+    def fileno(self):
+        raise OSError()
+
+    def write(self, text):
+        self.chunks.append(text)
+
+    def flush(self):
+        pass
+
+    def getvalue(self):
+        return "".join(self.chunks)
 
 
 def _feed(monkeypatch, *replies):
@@ -126,6 +151,47 @@ def test_interactive_input_overlaps_initialization_and_reuses_runtime(invoke, mo
     startup.assert_called_once()
     assert invoke.call_count == 2
     assert [m.content for m in invoke.call_args.args[0][1:]] == ["first", "one", "second"]
+
+
+def test_banner_precedes_first_input_and_only_appears_once(invoke, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path), "--permission-mode", "full"])
+    replies = iter(["", "/help", "/exit"])
+    with patch.object(cli.TerminalRenderer, "banner") as banner:
+        def read(prompt):
+            banner.assert_called_once()
+            assert banner.call_args.args[0].permission_mode == "full"
+            return next(replies)
+
+        monkeypatch.setattr("builtins.input", read)
+        assert cli.main() == 0
+        banner.assert_called_once()
+    invoke.assert_not_called()
+
+
+def test_welcome_screen_prints_once_and_keeps_answering(invoke, monkeypatch, tmp_path):
+    """模拟真彩 UTF-8 终端：欢迎区只在启动时出现一次，连续输入照常继续。"""
+    monkeypatch.setattr(sys, "argv", ["promise_pi", "--cwd", str(tmp_path)])
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.setenv("ANSICON", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("WT_SESSION", raising=False)
+    stream = FakeTTY()
+    monkeypatch.setattr(sys, "stdout", stream)
+    _feed(monkeypatch, "first", "second", "/exit")
+    invoke.side_effect = [AIMessage(content="one"), AIMessage(content="two")]
+    assert cli.main() == 0
+    out = stream.getvalue()
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    assert plain.count("Promise Coding Agent") == 1
+    assert sum("▀" in row for row in plain.splitlines()) == 9
+    assert "权限 workspace · 超时 30 秒" in plain and "Ctrl+C" in plain and "中断并退出" in plain
+    assert plain.index("但授其事，必见功成") < plain.index("/help") < plain.index(tmp_path.name[-12:])
+    assert "Give me a task, and I promise to give you a result" in plain
+    assert "回答:" not in plain
+    assert "done" not in plain
+    assert plain.index("但授其事，必见功成") < plain.index("one") < plain.index("two")
 
 
 def test_help_command_prints_guide_without_model_call(invoke, monkeypatch, tmp_path, capsys):

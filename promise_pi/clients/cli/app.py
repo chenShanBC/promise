@@ -3,11 +3,13 @@
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+from ... import __version__
 from ...config import model_settings, parse_args, system_prompt
 from ...core.event_data import clean
 from ...core.messages import UserInput
 from ...utils.redaction import SecretRedactor
 from .renderer import TerminalRenderer
+from .startup import first_task, interactive_size, next_task
 
 
 def _initialize(args, redact):
@@ -18,9 +20,12 @@ def _initialize(args, redact):
     return bootstrap(args, prompt, model_settings(), redact)
 
 
-def _read_task():
+def _read_task(renderer):
+    size = interactive_size(renderer)
+    if size:
+        return next_task(renderer, size)
     while True:
-        task = input("promise> ").lstrip("\ufeff").strip()
+        task = input(renderer.prompt).lstrip("\ufeff").strip()
         if task:
             return task
 
@@ -28,7 +33,7 @@ def _read_task():
 def _help_text(args):
     """内置命令说明。只读启动参数，不进入 Runtime，也不请求模型。"""
     return "\n".join([
-        "Promise Coding Agent V0.1.2 · 内置命令（不调用模型）",
+        f"Promise Coding Agent V{__version__} · 内置命令（不调用模型）",
         "",
         "命令",
         "  /help  显示本帮助",
@@ -59,14 +64,17 @@ def _help_text(args):
     ])
 
 
-def _start(args, redact):
+def _start(args, redact, renderer):
+    size = interactive_size(renderer) if args.task is None else None
+    if not size:
+        renderer.banner(args)
     if args.task is not None:
         return args.task, _initialize(args, redact)
 
     # 主线程接收首条输入，后台只初始化一次。进入对话循环前回收工作线程。
     with ThreadPoolExecutor(max_workers=1) as loader:
         pending = loader.submit(_initialize, args, redact)
-        task = _read_task()
+        task = first_task(renderer, args, size) if size else _read_task(renderer)
         if task == "/exit":
             return task, None
         if not pending.done():
@@ -79,8 +87,9 @@ def main() -> int:
     redact = SecretRedactor()
     code = 0
     try:
+        renderer = TerminalRenderer(verbose=args.verbose)
         try:
-            task, runtime = _start(args, redact)
+            task, runtime = _start(args, redact, renderer)
         except (ImportError, OSError, ValueError, TypeError) as exc:
             print(f"初始化失败（{type(exc).__name__}）", file=sys.stderr)
             return 2
@@ -89,7 +98,6 @@ def main() -> int:
 
         from langsmith import tracing_context
 
-        renderer = TerminalRenderer(verbose=args.verbose)
         with tracing_context(enabled=False):
             while task != "/exit":
                 if task == "/help":
@@ -100,8 +108,8 @@ def main() -> int:
                     if result.error:
                         print(clean(result.error, redact.text), file=sys.stderr)
                     else:
-                        print(f"回答: {clean(result.answer, redact.text)}")
-                task = _read_task()
+                        renderer.answer(clean(result.answer, redact.text))
+                task = _read_task(renderer)
         return 0
     except EOFError:
         return code

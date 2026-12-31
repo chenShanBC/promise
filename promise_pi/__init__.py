@@ -1,1 +1,3 @@
-"""Promise Coding Agent V0.1.2 — Baseline."""
+"""Promise Coding Agent — Baseline."""
+
+__version__ = "0.1.2"

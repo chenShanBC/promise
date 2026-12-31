@@ -8,7 +8,7 @@ def elapsed(ms):
     return f"{ms}ms" if ms < 1000 else f"{ms / 1000:.1f}s"
 
 
-def tool_title(name, args, result=None):
+def _target(name, args, result):
     target = args.get("path", "")
     if name == "shell":
         target = args.get("command", "[命令已隐藏]")
@@ -18,7 +18,19 @@ def tool_title(name, args, result=None):
         target = f'"{args.get("pattern", "")}" in {target}'
     elif name == "read" and result and result.get("lines_read"):
         target += f':{result["start_line"]}-{result["end_line"]}'
-    return f'{_NAMES.get(name, "Tool"):<6} {target}'.rstrip()
+    return target
+
+
+def tool_title(name, args, result=None):
+    """逐行记录用的定宽标题：Read   src/main.py:5-28"""
+    return f'{_NAMES.get(name, "Tool"):<6} {_target(name, args, result)}'.rstrip()
+
+
+def tool_call(name, args, result=None):
+    """交互样式用的紧凑调用：Read(src/main.py:5-28)"""
+    label = _NAMES.get(name, "Tool")
+    target = _target(name, args, result)
+    return f"{label}({target})" if target else label
 
 
 def tool_summary(result):

@@ -35,6 +35,31 @@ _COMMAND = re.compile(
 )
 
 
+# 仅保留已知程序/操作的名称。复杂命令的其他片段不进入事件。
+_PYTHON = r"(?:\.venv[/\\](?:Scripts|bin)[/\\])?python3?(?:\.exe)?"
+_PIP = rf"(?:{_PYTHON} -m )?pip3?(?:\.exe)? (?:install|list|show|freeze|check|download|wheel)"
+_SETUP = re.compile(
+    rf"(?:{_PIP}|{_PYTHON} -m (?:venv|pytest|unittest)|{_PYTHON} --version)"
+    r"(?: [\w./\\*-]+(?:==[\w.-]+)?)*", re.I,
+)
+_OPERATION = re.compile(
+    rf"(?:{_PIP}|{_PYTHON} -m (?:pytest|venv|unittest)|{_PYTHON}(?: -[cm])?"
+    r"|git(?: (?:status|diff|log|show|ls-files|branch|clone|fetch|pull))?"
+    r"|(?:npm|pnpm|yarn)(?: (?:install|test|run build|ci))?"
+    r"|pytest|rg|ls|dir|pwd|cat|type|find|where|curl|bash|powershell|pwsh|cmd|echo|cd)"
+    r"(?=$|[\s;&|<>])", re.I,
+)
+
+
+def _command_label(value, redact):
+    value = value.strip(" ")
+    if (not _SENSITIVE.search(value) and redact(value) == value
+            and (_COMMAND.fullmatch(value) or _SETUP.fullmatch(value))):
+        return value
+    match = _OPERATION.match(value)
+    return (match[0] + " " if match else "") + "[命令参数已隐藏]"
+
+
 def clean(value, redact):
     text = redact(value).replace("\r\n", "\n").expandtabs(4)
     return redact(_CONTROL.sub("", text))
@@ -56,8 +81,8 @@ def tool_info(call, redact):
             if type(value) in (bool, int):
                 args[key] = value
         elif isinstance(value, str):
-            if key == "command" and (not _COMMAND.fullmatch(value) or _SENSITIVE.search(value)):
-                value = "[命令参数已隐藏]"
+            if key == "command":
+                value = _command_label(value, redact)
             elif key == "pattern" and _SENSITIVE.search(value):
                 value = REDACTED
             args[key] = label(value, redact)

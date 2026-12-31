@@ -6,6 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from . import __version__
 from .component_03_tools import DEFAULT_COMMAND_TIMEOUT, PERMISSION_MODES
 
 SYSTEM_PROMPT = """你是 Coding Agent，按照用户请求和本次会话的文件权限模式完成任务。
@@ -16,7 +17,7 @@ SYSTEM_PROMPT = """你是 Coding Agent，按照用户请求和本次会话的文
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Promise V0.1.2 • 单进程内存会话")
+    parser = argparse.ArgumentParser(description=f"Promise V{__version__} • 单进程内存会话")
     parser.add_argument("-v", "--verbose", action="store_true", help="显示任务 ID、模型步骤及工具调用 ID")
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="目标项目目录")
     parser.add_argument("--permission-mode", choices=PERMISSION_MODES, default="workspace",
